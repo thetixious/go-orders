@@ -4,12 +4,18 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
+	_ "example.com/order-service/docs"
 	"example.com/order-service/internal/handler"
 	"example.com/order-service/internal/repository/memory"
 	"example.com/order-service/internal/service"
 )
 
+// @title Orders API
+// @version 1.0
+// @description Сервис создания заказов и управления их статусами. Цены указаны в минимальных денежных единицах.
+// @BasePath /
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	repository := memory.NewOrderRepository()
@@ -20,8 +26,9 @@ func main() {
 	logger.Info("starting HTTP server", slog.String("address", address))
 
 	server := &http.Server{
-		Addr:    address,
-		Handler: router,
+		Addr:              address,
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
