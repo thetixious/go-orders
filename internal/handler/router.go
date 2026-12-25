@@ -29,6 +29,15 @@ type Handler struct {
 }
 
 func NewRouter(service OrderService, logger *slog.Logger) http.Handler {
+	return newRouter(service, logger, nil)
+}
+
+// NewGateway protects all business routes. Health, Swagger and login remain public.
+func NewGateway(service OrderService, logger *slog.Logger, gateway Gateway) http.Handler {
+	return newRouter(service, logger, &gateway)
+}
+
+func newRouter(service OrderService, logger *slog.Logger, gateway *Gateway) http.Handler {
 	h := &Handler{service: service, logger: logger}
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
@@ -37,12 +46,25 @@ func NewRouter(service OrderService, logger *slog.Logger) http.Handler {
 
 	router.Get("/health", h.health)
 	router.Get("/swagger/*", httpSwagger.Handler(httpSwagger.URL("/swagger/doc.json")))
-	router.Route("/api/v1/orders", func(r chi.Router) {
-		r.Post("/", h.createOrder)
-		r.Get("/", h.listOrders)
-		r.Get("/{id}", h.getOrder)
-		r.Patch("/{id}/status", h.updateStatus)
-		r.Get("/{id}/history", h.orderHistory)
+	if gateway != nil {
+		router.Post("/api/v1/auth/token", gateway.Access.token)
+	}
+	router.Group(func(api chi.Router) {
+		if gateway != nil {
+			api.Use(gateway.Access.authorize)
+			gateway.routes(api)
+		}
+		api.Route("/api/v1/orders", func(r chi.Router) {
+			write := r
+			if gateway != nil {
+				write = r.With(requireOperator)
+			}
+			write.Post("/", h.createOrder)
+			r.Get("/", h.listOrders)
+			r.Get("/{id}", h.getOrder)
+			write.Patch("/{id}/status", h.updateStatus)
+			r.Get("/{id}/history", h.orderHistory)
+		})
 	})
 
 	return router
@@ -66,12 +88,15 @@ func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 // createOrder godoc
 // @Summary Создать заказ
 // @Tags orders
+// @Security Bearer
+// @Failure 401 {object} errorResponse
 // @Accept json
 // @Produce json
 // @Param order body order.CreateOrderInput true "Позиции заказа"
 // @Success 201 {object} order.Order
 // @Failure 400 {object} errorResponse "Некорректный JSON или невалидный заказ"
 // @Failure 500 {object} errorResponse "Внутренняя ошибка"
+// @Failure 403 {object} errorResponse
 // @Router /api/v1/orders [post]
 func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 	var input order.CreateOrderInput
@@ -90,6 +115,8 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 // listOrders godoc
 // @Summary Получить список заказов
 // @Tags orders
+// @Security Bearer
+// @Failure 401 {object} errorResponse
 // @Produce json
 // @Success 200 {array} order.Order
 // @Failure 500 {object} errorResponse "Внутренняя ошибка"
@@ -106,6 +133,8 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 // getOrder godoc
 // @Summary Получить заказ по идентификатору
 // @Tags orders
+// @Security Bearer
+// @Failure 401 {object} errorResponse
 // @Produce json
 // @Param id path int true "Идентификатор заказа" minimum(1) Format(int64)
 // @Success 200 {object} order.Order
@@ -131,6 +160,8 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 // @Summary Изменить статус заказа
 // @Description new → processing или cancelled. processing → completed или cancelled.
 // @Tags orders
+// @Security Bearer
+// @Failure 401 {object} errorResponse
 // @Accept json
 // @Produce json
 // @Param id path int true "Идентификатор заказа" minimum(1) Format(int64)
@@ -140,6 +171,7 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 // @Failure 404 {object} errorResponse "Заказ не найден"
 // @Failure 409 {object} errorResponse "Переход статуса запрещён"
 // @Failure 500 {object} errorResponse "Внутренняя ошибка"
+// @Failure 403 {object} errorResponse
 // @Router /api/v1/orders/{id}/status [patch]
 func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 	id, ok := readOrderID(w, r)
@@ -163,6 +195,8 @@ func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 // @Summary Получить историю статусов заказа
 // @Description Возвращает записи от ранних к поздним, начиная с присвоения статуса new.
 // @Tags orders
+// @Security Bearer
+// @Failure 401 {object} errorResponse
 // @Produce json
 // @Param id path int true "Идентификатор заказа" minimum(1) Format(int64)
 // @Success 200 {array} order.StatusChange

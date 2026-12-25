@@ -13,6 +13,47 @@ definitions:
         example: ok
         type: string
     type: object
+  handler.loginInput:
+    properties:
+      password:
+        format: password
+        type: string
+      username:
+        example: operator
+        type: string
+    required:
+    - password
+    - username
+    type: object
+  handler.product:
+    properties:
+      id:
+        type: integer
+      name:
+        type: string
+      price:
+        type: integer
+    type: object
+  handler.setItemInput:
+    properties:
+      quantity:
+        example: 2
+        minimum: 1
+        type: integer
+    required:
+    - quantity
+    type: object
+  handler.tokenResponse:
+    properties:
+      access_token:
+        type: string
+      expires_in:
+        example: 900
+        type: integer
+      token_type:
+        example: Bearer
+        type: string
+    type: object
   order.CreateOrderInput:
     properties:
       items:
@@ -97,6 +138,156 @@ info:
   title: Orders API
   version: "1.0"
 paths:
+  /api/v1/auth/token:
+    post:
+      consumes:
+      - application/json
+      description: operator управляет заказами, reader читает заказы. Корзина личная
+        у каждой учётной записи.
+      parameters:
+      - description: Учётные данные
+        in: body
+        name: credentials
+        required: true
+        schema:
+          $ref: '#/definitions/handler.loginInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handler.tokenResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+      summary: Получить JWT на 15 минут
+      tags:
+      - auth
+  /api/v1/cart:
+    delete:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/order.CreateOrderInput'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+      security:
+      - Bearer: []
+      summary: Очистить свою корзину
+      tags:
+      - cart
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/order.CreateOrderInput'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+      security:
+      - Bearer: []
+      summary: Получить корзину. Тело ответа можно передать в POST /api/v1/orders.
+      tags:
+      - cart
+  /api/v1/cart/items/{id}:
+    put:
+      consumes:
+      - application/json
+      description: ID товара берётся из каталога. Повторный PUT устанавливает количество
+        заново.
+      parameters:
+      - description: ID товара
+        format: int64
+        in: path
+        minimum: 1
+        name: id
+        required: true
+        type: integer
+      - description: Количество
+        in: body
+        name: item
+        required: true
+        schema:
+          $ref: '#/definitions/handler.setItemInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/order.CreateOrderInput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+      security:
+      - Bearer: []
+      summary: Задать количество товара в своей корзине
+      tags:
+      - cart
+  /api/v1/catalog:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/handler.product'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+      security:
+      - Bearer: []
+      summary: Товары каталога и цены в минимальных единицах
+      tags:
+      - catalog
   /api/v1/orders:
     get:
       produces:
@@ -108,10 +299,16 @@ paths:
             items:
               $ref: '#/definitions/order.Order'
             type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
         "500":
           description: Внутренняя ошибка
           schema:
             $ref: '#/definitions/handler.errorResponse'
+      security:
+      - Bearer: []
       summary: Получить список заказов
       tags:
       - orders
@@ -136,10 +333,20 @@ paths:
           description: Некорректный JSON или невалидный заказ
           schema:
             $ref: '#/definitions/handler.errorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
         "500":
           description: Внутренняя ошибка
           schema:
             $ref: '#/definitions/handler.errorResponse'
+      security:
+      - Bearer: []
       summary: Создать заказ
       tags:
       - orders
@@ -164,6 +371,10 @@ paths:
           description: Некорректный идентификатор
           schema:
             $ref: '#/definitions/handler.errorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
         "404":
           description: Заказ не найден
           schema:
@@ -172,6 +383,8 @@ paths:
           description: Внутренняя ошибка
           schema:
             $ref: '#/definitions/handler.errorResponse'
+      security:
+      - Bearer: []
       summary: Получить заказ по идентификатору
       tags:
       - orders
@@ -200,6 +413,10 @@ paths:
           description: Некорректный идентификатор
           schema:
             $ref: '#/definitions/handler.errorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
         "404":
           description: Заказ не найден
           schema:
@@ -208,6 +425,8 @@ paths:
           description: Внутренняя ошибка
           schema:
             $ref: '#/definitions/handler.errorResponse'
+      security:
+      - Bearer: []
       summary: Получить историю статусов заказа
       tags:
       - orders
@@ -241,6 +460,14 @@ paths:
           description: Некорректный идентификатор, JSON или неизвестный статус
           schema:
             $ref: '#/definitions/handler.errorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
         "404":
           description: Заказ не найден
           schema:
@@ -253,6 +480,8 @@ paths:
           description: Внутренняя ошибка
           schema:
             $ref: '#/definitions/handler.errorResponse'
+      security:
+      - Bearer: []
       summary: Изменить статус заказа
       tags:
       - orders
@@ -272,4 +501,10 @@ paths:
       summary: Проверить доступность сервиса
       tags:
       - health
+securityDefinitions:
+  Bearer:
+    description: Введите Bearer и JWT через пробел. Токен выдаёт POST /api/v1/auth/token.
+    in: header
+    name: Authorization
+    type: apiKey
 swagger: "2.0"

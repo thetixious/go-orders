@@ -1,0 +1,8 @@
+# Local demo only: run the HTTP gateway in a foreground terminal.
+services:
+  catalog:
+    ports:
+      - "127.0.0.1:${CATALOG_PORT:-19090}:9090"
+  cart:
+    ports:
+      - "127.0.0.1:${CART_PORT:-19091}:9090"

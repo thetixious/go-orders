@@ -2,46 +2,22 @@ package postgres_test
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"testing"
 	"time"
 
 	"example.com/order-service/internal/order"
 	"example.com/order-service/internal/repository/postgres"
 	"example.com/order-service/internal/service"
+	"example.com/order-service/internal/testdb"
 	"example.com/order-service/migrations"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
 func testDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("set TEST_DATABASE_URL to run PostgreSQL tests")
-	}
-	ctx := context.Background()
-	config, err := pgxpool.ParseConfig(url)
-	require.NoError(t, err)
-	require.Equal(t, "orders_test", config.ConnConfig.Database, "use the dedicated test database")
-	admin, err := pgxpool.NewWithConfig(ctx, config)
-	require.NoError(t, err)
-	t.Cleanup(admin.Close)
-	schema := pgx.Identifier{fmt.Sprintf("test_%d", time.Now().UnixNano())}.Sanitize()
-	_, err = admin.Exec(ctx, "CREATE SCHEMA "+schema)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
-		require.NoError(t, err)
-	})
-	isolated := config.Copy()
-	isolated.ConnConfig.RuntimeParams["search_path"] = schema
-	db, err := pgxpool.NewWithConfig(ctx, isolated)
-	require.NoError(t, err)
-	t.Cleanup(db.Close)
-	require.NoError(t, migrations.Apply(ctx, db, "up"))
+	db := testdb.New(t)
+	require.NoError(t, migrations.Apply(context.Background(), db, "up"))
 	return db
 }
 

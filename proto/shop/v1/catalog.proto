@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package shop.v1;
+option go_package = "example.com/order-service/gen/shop/v1;shopv1";
+
+// Catalog is the authority for product names and prices in minor currency units.
+service Catalog {
+  rpc ListProducts(ListProductsRequest) returns (ListProductsResponse);
+  // Returns NOT_FOUND if the product does not exist.
+  rpc GetProduct(GetProductRequest) returns (Product);
+}
+
+message ListProductsRequest {}
+message ListProductsResponse {
+  repeated Product products = 1;
+}
+message GetProductRequest {
+  int64 id = 1;
+}
+message Product {
+  int64 id = 1;
+  string name = 2;
+  int64 price = 3;
+}

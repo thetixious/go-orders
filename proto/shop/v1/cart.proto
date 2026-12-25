@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package shop.v1;
+option go_package = "example.com/order-service/gen/shop/v1;shopv1";
+
+import "shop/v1/catalog.proto";
+
+// The gateway takes owner from a verified subject, never from the HTTP body.
+service Cart {
+  rpc GetCart(GetCartRequest) returns (CartSnapshot);
+  // Replaces the quantity for this product. Repeating a request does not add units.
+  rpc SetItem(SetItemRequest) returns (CartSnapshot);
+  rpc ClearCart(ClearCartRequest) returns (CartSnapshot);
+}
+
+message GetCartRequest { string owner = 1; }
+message ClearCartRequest { string owner = 1; }
+message SetItemRequest {
+  string owner = 1;
+  Product product = 2;
+  int32 quantity = 3;
+}
+message CartLine {
+  Product product = 1;
+  int32 quantity = 2;
+}
+message CartSnapshot {
+  repeated CartLine items = 1;
+}

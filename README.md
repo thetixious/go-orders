@@ -1,73 +1,126 @@
 # Сервис заказов на Go
 
-REST API рассчитывает стоимость заказа и хранит историю статусов в PostgreSQL. Финальная версия сохраняет контракт КР №1. После перезапуска API можно получить тот же заказ по ID.
+REST API создаёт заказы, рассчитывает стоимость и хранит историю статусов в PostgreSQL. Клиент может взять состав заказа из личной корзины. В рабочей конфигурации HTTP-шлюз проверяет JWT и вызывает два внутренних сервиса по gRPC.
+
+## Расширения итогового проекта
+
+- **JWT и роли.** Скрипт [demo-shop.sh](scripts/demo-shop.sh) проверяет отсутствие доступа без токена и запрет записи для reader.
+- **Каталог и корзина.** Тот же скрипт выбирает товар, дважды выполняет PUT, проверяет две разные корзины, создаёт заказ и читает его после очистки корзины.
+- **Шлюз gRPC и proto.** После сценария команда `docker compose logs --tail=8 catalog cart` показывает реальные методы обоих сервисов. Ниже описаны границы ответственности и генерация кода.
+- **Docker Compose.** Команда `docker compose ps -a` показывает отдельные процессы и состояние мигратора. Сценарий [demo.sh](scripts/demo.sh) проверяет хранение после перезапуска.
 
 ## Запуск из чистого клона
 
-Нужны Docker с Compose v2.24+, Bash, OpenSSL и curl. Для команд демо нужен jq, для тестов на хосте нужен Go 1.25+ (проверено с 1.26). Образ собирается с Go 1.26, БД работает на PostgreSQL 16. Выполняйте блоки в Bash из корня клона.
+Нужны Docker Desktop с Compose v2.24+, Bash, OpenSSL, curl и jq. Для тестов и показа Ctrl+C на хосте нужен Go 1.25+ (проверено с Go 1.26). Образы собираются с Go 1.26. Заказы и корзина хранятся в двух экземплярах PostgreSQL 16. Все команды ниже выполняются в Bash из корня клона.
 
 ```bash
 git clone --branch final-project https://github.com/thetixious/go-orders.git
 cd go-orders
-# Только при первом запуске. Сохраните .env для повторных запусков с тем же томом.
-if [ ! -f .env ]; then
-  (umask 077
-   { echo "COMPOSE_PROJECT_NAME=orders-$(openssl rand -hex 4)"
-   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"; } > .env)
-fi
-docker compose up -d --build api
-docker compose logs migrate api
-curl --retry 10 --retry-connrefused --retry-delay 1 -i http://localhost:18080/health
+bash scripts/setup.sh
+docker compose up -d --build --wait api
+curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/health
+docker compose ps -a
 ```
 
-Compose ждёт готовности БД, применяет миграции и запускает API. В логе мигратора появится сообщение об успешном завершении, в ответе health будет `{"status":"ok"}`. Первый запуск создаёт отдельный том для этого клона. Имя проекта и пароль хранятся в локальном `.env`. Для следующей репетиции на пустой базе остановите контейнеры и задайте новое имя проекта в `.env`. Сохраните прежнее имя для доступа к прежнему тому.
+При первом запуске не копируйте пустые значения из .env.example. Скрипт создаёт локальный .env и генерирует разные пароли и ключ JWT. При обновлении старого клона он добавляет недостающие значения. Сохраняйте этот файл вместе с именем проекта, чтобы после нового запуска продолжить работу со своим томом. [.env.example](.env.example) показывает имена переменных. Перед первым запуском выполните bash scripts/setup.sh.
 
-- [Swagger UI](http://localhost:18080/swagger/index.html) и [Swagger JSON](http://localhost:18080/swagger/doc.json).
-- [Сценарий демо](scripts/demo.sh) создаёт заказ и перезапускает только контейнер API. Весь сценарий выполняется командой `bash scripts/demo.sh`.
-- Для остановки выполните `docker compose --profile test down`. Именованный том сохраняет данные.
+Compose ждёт готовности основной БД, применяет миграции и запускает API. Параллельно запускаются catalog, cart и БД корзин. Для migrate ожидается Exited (0). Через HTTP доступны [Swagger UI](http://localhost:18080/swagger/index.html), [спецификация](http://localhost:18080/swagger/doc.json) и [health](http://localhost:18080/health).
 
-## Демо вручную
+## JWT и роли
 
-Для показа миграций по шагам вместо общего запуска выполните на новом проекте:
+Маршруты КР №1 сохраняют методы, JSON, правила и ответы при корректной авторизации. В режиме shop нужен заголовок Authorization для всех бизнес-запросов. Публичны health, Swagger и выдача токена. В Swagger нажмите Authorize и введите `Bearer ` и токен через один пробел. Для терминала:
 
 ```bash
-docker compose up -d --wait db
-docker compose build api
-docker compose run --rm migrate
-docker compose up -d --no-deps api
-```
-
-Откройте Swagger UI и выполните команды в одном терминале. В ответе POST будут статус `new` и сумма `300000`.
-
-```bash
-BASE=http://localhost:18080
+. ./.env
+export BASE="http://127.0.0.1:${API_PORT:-18080}"
 ORDERS="$BASE/api/v1/orders"
-curl -i "$BASE/health"
-created=$(curl -fsS "$ORDERS" -H 'Content-Type: application/json' \
-  -d '{"items":[{"name":"Keyboard","quantity":2,"price":150000}]}')
-echo "$created" | jq .
-ID=$(echo "$created" | jq -er .id)
 curl -i "$ORDERS"
-curl -i "$ORDERS/$ID"
-curl -i -X PATCH "$ORDERS/$ID/status" -H 'Content-Type: application/json' -d '{"status":"processing"}'
-curl -i -X PATCH "$ORDERS/$ID/status" -H 'Content-Type: application/json' -d '{"status":"completed"}'
-curl -i "$ORDERS/$ID/history"
-curl -i -X PATCH "$ORDERS/$ID/status" -H 'Content-Type: application/json' -d '{"status":"cancelled"}'
-curl -i "$ORDERS/$ID/history"
+TOKEN=$(bash scripts/token.sh operator)
+READER=$(bash scripts/token.sh reader)
+curl -i -H "Authorization: Bearer $READER" -X POST "$ORDERS" -d '{}'
+api() { curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@"; }
+api -i "$ORDERS"
 ```
 
-После `409 INVALID_STATUS_TRANSITION` история по-прежнему содержит три события. Остановка через Compose посылает SIGTERM. При локальном запуске бинарника нажмите Ctrl+C один раз.
+Результаты по порядку: 401 без JWT, 403 на запись в заказы для reader, 200 для operator. Оба сотрудника могут читать заказы и менять собственные корзины. POST и PATCH заказов доступны оператору. Для получения JWT скрипт передаёт username и password в JSON через POST /api/v1/auth/token. Сервер проверяет подпись HS256, срок действия (15 минут), издателя, аудиторию и субъект. Чтобы обновить токен, выполните `TOKEN=$(bash scripts/token.sh operator)`. В логах нет тела запроса и заголовка Authorization.
+
+## Сценарий каталога и корзины
+
+Для короткой проверки на новом проекте выполните `bash scripts/demo-shop.sh`. Для ручной проверки после авторизации:
 
 ```bash
-docker compose stop api
-docker compose logs --tail=3 api
-docker compose start api
-curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE/health"
-curl -i "$ORDERS/$ID"
-curl -i "$ORDERS/$ID/history"
+api "$BASE/api/v1/catalog" | jq .
+api -X PUT "$BASE/api/v1/cart/items/1" -d '{"quantity":2}' | jq .
+CART=$(api "$BASE/api/v1/cart")
+echo "$CART" | jq .
+api -i "$ORDERS" -d "$CART"
+api -X DELETE "$BASE/api/v1/cart" | jq .
+docker compose logs --tail=5 catalog cart
 ```
+
+PUT задаёт количество. Два одинаковых PUT оставляют две клавиатуры. Имя и цену шлюз получает из Catalog.GetProduct. Клиент передаёт в PUT только количество. Данные корзины принадлежат субъекту JWT. Скрипт проверяет, что reader видит свою корзину. Ответ GET корзины подходит для существующего POST заказа. После ответа 201 клиент отдельно очищает корзину. Это две независимые операции. Повтор POST может создать ещё один заказ. В контракте КР оператор вправе создать заказ напрямую со своими наименованиями и ценами.
+
+## Полное демо заказов
+
+При работающем контейнере api выполните `bash scripts/demo.sh`. Сценарий сам получает JWT и ID, проверяет три статуса, отказ 409 и совпадение данных после перезапуска контейнера. Сценарий создаёт новый заказ при каждом запуске.
+
+Для демонстрации с пустой базой и Ctrl+C выполните шаги ниже на **отдельном свежем клоне** вместо общего запуска контейнера api. Для начала освободите порты предыдущего проекта командой `docker compose --profile test down` в его папке. Подготовьте .env через setup.sh. Пользуйтесь двумя вкладками в корне репозитория.
+
+**Вкладка А.** Покажите пустую БД, примените миграцию и запустите два gRPC-сервиса. Порты gRPC доступны на 127.0.0.1 только при использовании дополнительного файла compose.demo.yaml.
+
+```bash
+docker compose build api
+docker compose up -d --wait db
+docker compose exec -T db psql -U orders -d orders -c '\dt'
+docker compose run --rm --no-deps migrate
+docker compose exec -T db psql -U orders -d orders -c '\dt'
+docker compose -f compose.yaml -f compose.demo.yaml up -d --build --wait catalog cart
+```
+
+**Вкладка Б.** Запустите процесс в терминале для демонстрации SIGINT. Команда запуска приложения внизу этого блока также нужна для перезапуска.
+
+```bash
+. ./.env
+export DATABASE_URL="postgres://orders:$POSTGRES_PASSWORD@127.0.0.1:${DB_PORT:-55432}/orders?sslmode=disable"
+export HTTP_ADDR="127.0.0.1:${API_PORT:-18080}"
+export API_MODE=shop JWT_SECRET OPERATOR_PASSWORD READER_PASSWORD
+export CATALOG_ADDR=127.0.0.1:${CATALOG_PORT:-19090} CART_ADDR=127.0.0.1:${CART_PORT:-19091}
+go build -o bin/order-service ./cmd/api
+./bin/order-service
+```
+
+**Вкладка А.** Выполните блок авторизации выше и откройте Swagger. Затем покажите весь цикл заказа:
+
+```bash
+curl -i "$BASE/health"
+created=$(api -f "$ORDERS" -d '{"items":[{"name":"Keyboard","quantity":2,"price":150000}]}')
+echo "$created" | jq .
+ID=$(echo "$created" | jq -er '.id')
+URL="$ORDERS/$ID"
+api -i "$ORDERS"
+api -i "$URL"
+api -i -X PATCH "$URL/status" -d '{"status":"processing"}'
+api -i -X PATCH "$URL/status" -d '{"status":"completed"}'
+before=$(api -f "$URL" | jq -cS .)
+history=$(api -f "$URL/history" | jq -cS .)
+echo "$history" | jq .
+api -i -X PATCH "$URL/status" -d '{"status":"cancelled"}'
+check_order() {
+  local actual events
+  actual=$(api -f "$URL" | jq -cS .) || return 1
+  events=$(api -f "$URL/history" | jq -cS .) || return 1
+  echo "$actual" | jq .
+  echo "$events" | jq .
+  [[ "$before" == "$actual" && "$history" == "$events" ]] && echo "OK"
+}
+check_order
+```
+
+В Б нажмите Ctrl+C один раз, покажите лог остановки и выполните `./bin/order-service` снова. В А повторите `check_order`. Ожидается completed, три события и OK. Для остановки контейнеров после выступления выполните `docker compose -f compose.yaml -f compose.demo.yaml --profile test down`. Основные тома сохраняются.
 
 ## Тесты
+
+Для прогона на хосте нужен Go с поддержкой детектора гонок. Запускайте блок в каталоге с .env. В двухтерминальном сценарии используйте вкладку А.
 
 ```bash
 go test -count=1 ./internal/service ./internal/handler
@@ -75,16 +128,21 @@ docker compose up -d --wait test-db
 . ./.env
 export TEST_DATABASE_URL="postgres://orders:$POSTGRES_PASSWORD@127.0.0.1:${TEST_DB_PORT:-55433}/orders_test?sslmode=disable"
 go test -v -count=1 ./internal/repository/postgres
+go test -v -count=1 ./internal/handler -run 'TestGatewayAuthorization|TestShopGateway'
+go test -count=1 ./...
 go test -race -count=1 ./...
 go vet ./...
 go build ./...
 ```
 
-Без `TEST_DATABASE_URL` Go пропускает интеграционные тесты. Контейнер `test-db` хранит временную БД `orders_test` в памяти. Каждый тест создаёт отдельную схему, применяет миграции и удаляет свою схему при завершении.
+Без `TEST_DATABASE_URL` Go пропускает интеграционные тесты. Контейнер `test-db` хранит временную БД `orders_test` в памяти. Каждый тест создаёт отдельную схему, при завершении удаляет её. Тесты заказов применяют миграции, а тест магазина создаёт схему корзины.
 
 - [TestUpdateStatus](internal/service/order_service_test.go) проверяет таблицу разрешённых и запрещённых переходов.
 - [TestOrderAPI](internal/handler/router_test.go) выполняет HTTP-запросы через httptest и сверяет ответы, включая историю после ошибки 409.
 - [TestRollback](internal/repository/postgres/order_repository_test.go) запрещает запись события через временный CHECK. Тест проверяет откат создания и смены статуса. В том же пакете проверяются миграции up/down, чтение связанных строк, отмена контекста и конкурентная запись.
+
+- [TestGatewayAuthorization](internal/handler/access_test.go) проверяет выдачу токена, истечение срока, повреждённую подпись и доступ ролей.
+- [TestShopGateway](internal/handler/shop_integration_test.go) запускает два gRPC-сервера в памяти с настоящей тестовой БД корзины и отправляет HTTP-запросы. Проверяются повтор PUT, изоляция пользователей, сбой RPC и независимость уже созданного заказа. Прохождение между разными контейнерами проверяет scripts/demo-shop.sh.
 
 ## Настройки и запуск без контейнера API
 
@@ -99,26 +157,43 @@ go build ./...
 | `DATABASE_URL` | Обязательная строка подключения для приложения и мигратора. В Compose задаётся автоматически |
 | `HTTP_ADDR` | Адрес процесса Go, по умолчанию `:8080` |
 | `TEST_DATABASE_URL` | Строка подключения к `orders_test` для интеграционных тестов |
+| `JWT_SECRET` | Ключ подписи длиной от 32 байт |
+| `OPERATOR_PASSWORD`, `READER_PASSWORD` | Разные локальные пароли длиной от 16 байт |
+| `CART_DB_PASSWORD`, `CART_DATABASE_URL` | Пароль отдельной БД и DSN службы корзины. Compose формирует DSN автоматически |
+| `API_MODE` | shop по умолчанию. Для воспроизведения КР в доверенной локальной среде есть явный orders без JWT и магазина |
+| `CATALOG_ADDR`, `CART_ADDR` | gRPC-адреса, в Compose catalog:9090 и cart:9090 |
+| `GRPC_ADDR` | Адрес прослушивания одного gRPC-сервиса, по умолчанию :9090 |
+| `CATALOG_PORT`, `CART_PORT` | Порты демонстрационного режима, по умолчанию 19090 и 19091 |
 
-Для запуска с Go на хосте остановите контейнер API, если он занимает выбранный порт. Следующие команды используют PostgreSQL из Compose и тот же файл `.env`.
-
-```bash
-docker compose up -d --wait db
-. ./.env
-export DATABASE_URL="postgres://orders:$POSTGRES_PASSWORD@127.0.0.1:${DB_PORT:-55432}/orders?sslmode=disable"
-export HTTP_ADDR=":${API_PORT:-18080}"
-go build -o bin/order-service ./cmd/api
-./bin/order-service migrate up
-./bin/order-service
-```
+Для применения миграций с хоста во вкладке Б перед запуском сервера выполните `./bin/order-service migrate up`.
 
 Миграции из [migrations](migrations) входят в бинарник. Команда `migrate up` применяет пропущенные версии, таблица `schema_migrations` хранит их имена. Для отката последней версии на одноразовой БД выполните `./bin/order-service migrate down` или `docker compose run --rm migrate migrate down`. Откат версии 001 удаляет таблицы заказов со всеми данными.
+
+## Границы сервисов и proto
+
+HTTP API на Go совмещает роль шлюза и сервиса заказов. Заказам принадлежит финансовый снимок на момент создания. Заказы читаются и меняют статус даже при недоступности каталога. Каталог независимо поставляет справочник товаров из кода. Корзина хранит текущий выбор по ключу (owner_id, product_id) в отдельной БД с собственным томом. Схема корзины находится в internal/cart/schema.sql. При старте Cart проверяет и создаёт свою таблицу. Между базами нет внешних ключей. Удаление позиции из корзины не меняет историю заказа.
+
+| HTTP на шлюзе | Внутренний вызов |
+|---|---|
+| GET /api/v1/catalog | Catalog.ListProducts |
+| PUT /api/v1/cart/items/{id} | Catalog.GetProduct и затем Cart.SetItem |
+| GET /api/v1/cart | Cart.GetCart |
+| DELETE /api/v1/cart | Cart.ClearCart |
+
+[Catalog](proto/shop/v1/catalog.proto) и [Cart](proto/shop/v1/cart.proto) содержат пять RPC, схемы сообщений и единицы цен. Типы Go в gen/shop/v1 лежат в Git. Для обновления выполните `make proto` с protoc 28.3, protoc-gen-go v1.36.10 и protoc-gen-go-grpc v1.5.1 в PATH. При расширении контракта сохраняйте номера существующих полей.
+
+Шлюз передаёт контекст запроса с общим таймаутом 3 секунды. Отсутствующий товар даёт 404, неверное количество 400, недоступный RPC 503. В основном Compose сервисы gRPC и БД корзины доступны внутри сети. Транспорт без TLS рассчитан на локальный учебный запуск. Дополнительный файл Compose публикует порты RPC только на интерфейсе loopback для показа Ctrl+C.
 
 ## Эндпоинты
 
 | Метод | Путь | Результат |
 |---|---|---|
 | GET | `/health` | `200 OK`, доступность сервиса |
+| POST | `/api/v1/auth/token` | `200`, JWT на 15 минут |
+| GET | `/api/v1/catalog` | `200`, каталог товаров |
+| GET | `/api/v1/cart` | `200`, личная корзина |
+| PUT | `/api/v1/cart/items/{id}` | `200`, корзина с новой позицией или новым количеством |
+| DELETE | `/api/v1/cart` | `200`, пустая корзина |
 | POST | `/api/v1/orders` | `201 Created`, новый заказ |
 | GET | `/api/v1/orders` | `200 OK`, заказы в порядке создания |
 | GET | `/api/v1/orders/{id}` | `200 OK`, заказ по идентификатору |
@@ -133,6 +208,12 @@ go build -o bin/order-service ./cmd/api
 
 | HTTP-код | Поле `code` | Причина |
 |---|---|---|
+| 401 | `INVALID_CREDENTIALS` | Неверные учётные данные |
+| 401 | `UNAUTHORIZED` | Отсутствующий, недействительный или просроченный JWT |
+| 403 | `FORBIDDEN` | Запись заказа без роли operator |
+| 400 | `INVALID_ITEM` | Количество товара меньше единицы |
+| 404 | `PRODUCT_NOT_FOUND` | В каталоге нет такого товара |
+| 503 | `SERVICE_UNAVAILABLE` | Недоступен сервис корзины или каталога |
 | 400 | `INVALID_JSON` | Некорректное тело запроса |
 | 400 | `INVALID_ID` | Идентификатор не является положительным целым числом |
 | 400 | `INVALID_ORDER` | Невалидные позиции или итоговая стоимость вне диапазона `int64` |
@@ -144,6 +225,18 @@ go build -o bin/order-service ./cmd/api
 ```json
 {"error":"status transition is not allowed","code":"INVALID_STATUS_TRANSITION"}
 ```
+
+## Структура репозитория
+
+| Путь | Назначение |
+|---|---|
+| `cmd/api` | REST-шлюз, заказы и мигратор |
+| `cmd/catalog`, `cmd/cart` | Отдельные точки входа двух gRPC-сервисов |
+| `internal/handler/access.go` | Проверка JWT и роли оператора |
+| `internal/handler/shop.go` | Переход от HTTP к клиентам gRPC |
+| `internal/catalog`, `internal/cart` | Справочник и хранилище корзин |
+| `internal/rpcserver` | Логи методов, health и корректная остановка gRPC |
+| `proto/shop/v1`, `gen/shop/v1` | Контракты и сгенерированные клиенты и серверы |
 
 ## Архитектура и хранение данных
 
@@ -157,3 +250,9 @@ go build -o bin/order-service ./cmd/api
 При конкурентном PATCH репозиторий выполняет `UPDATE orders SET status=$1 WHERE id=$2 AND status=$3`. Последний параметр содержит исходный статус. Если другой запрос уже сменил его, сервис возвращает 409 и пропускает запись истории. Это работает и для разных экземпляров приложения.
 
 Для обновления Swagger после изменения аннотаций выполните `make swagger`. Спецификации находятся в [docs](docs).
+
+## Где проверять критерии
+
+При защите покажите [обработчик PATCH](internal/handler/router.go), [бизнес-правила](internal/service/order_service.go), [две транзакции](internal/repository/postgres/order_repository.go) и [связи таблиц](migrations/001_orders.up.sql). Переход из completed в cancelled отклоняется до UPDATE. Откат при сбое после UPDATE проверяет TestRollback. Конкуренцию по исходному статусу проверяет TestConcurrentUpdates. Заголовок X-Request-ID связывает ответ HTTP с логом запроса. Для отмены SQL запрос передаёт контекст во все операции через pgx.
+
+Перед показом дождитесь готовности Docker и заранее проверьте сборку. Для повторения тестов не забудьте экспортировать TEST_DATABASE_URL. На локальном компьютере проект запускается без ручной установки protoc, поскольку сгенерированные файлы входят в Git.

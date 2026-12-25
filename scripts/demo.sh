@@ -7,12 +7,13 @@ orders="$base/api/v1/orders"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+token=$(BASE="$base" bash scripts/token.sh operator)
 request() {
     local expected=$1 method=$2 url=$3 status
     shift 3
     echo "$method $url"
     status=$(curl -sS --max-time 10 -o "$tmp/body" -w '%{http_code}' \
-        -X "$method" -H 'Content-Type: application/json' "$url" "$@")
+        -X "$method" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$url" "$@")
     echo "HTTP $status"
     jq . "$tmp/body"
     [[ "$status" == "$expected" ]]
@@ -51,7 +52,7 @@ check_order
 echo "SIGTERM"
 docker compose stop api
 docker compose logs --tail=3 api
-docker compose start api
+docker compose up -d --no-deps api
 curl --retry 12 --retry-connrefused --retry-delay 1 -fsS "$base/health"
 check_order
 echo "OK: заказ $id и история совпадают до и после перезапуска."
