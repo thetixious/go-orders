@@ -10,13 +10,17 @@ REST API рассчитывает стоимость заказа и храни�
 git clone --branch final-project https://github.com/thetixious/go-orders.git
 cd go-orders
 # Только при первом запуске. Сохраните .env для повторных запусков с тем же томом.
-test -f .env || (umask 077 && echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env)
+if [ ! -f .env ]; then
+  (umask 077
+   { echo "COMPOSE_PROJECT_NAME=orders-$(openssl rand -hex 4)"
+   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"; } > .env)
+fi
 docker compose up -d --build api
 docker compose logs migrate api
 curl --retry 10 --retry-connrefused --retry-delay 1 -i http://localhost:18080/health
 ```
 
-Compose ждёт готовности БД, применяет миграции и запускает API. В логе мигратора появится сообщение об успешном завершении, в ответе health будет `{"status":"ok"}`. Для запуска на пустой БД можно перед первым запуском задать `export COMPOSE_PROJECT_NAME=ordersdemo` с новым именем проекта и свободными портами. Используйте одно имя проекта во всех командах.
+Compose ждёт готовности БД, применяет миграции и запускает API. В логе мигратора появится сообщение об успешном завершении, в ответе health будет `{"status":"ok"}`. Первый запуск создаёт отдельный том для этого клона. Имя проекта и пароль хранятся в локальном `.env`. Для следующей репетиции на пустой базе остановите контейнеры и задайте новое имя проекта в `.env`. Сохраните прежнее имя для доступа к прежнему тому.
 
 - [Swagger UI](http://localhost:18080/swagger/index.html) и [Swagger JSON](http://localhost:18080/swagger/doc.json).
 - [Сценарий демо](scripts/demo.sh) создаёт заказ и перезапускает только контейнер API. Весь сценарий выполняется командой `bash scripts/demo.sh`.
@@ -88,6 +92,7 @@ go build ./...
 
 | Переменная | Назначение |
 |---|---|
+| `COMPOSE_PROJECT_NAME` | Имя проекта Compose, определяет сетевое окружение и том БД |
 | `POSTGRES_PASSWORD` | Обязательный пароль локальной БД для Compose |
 | `API_PORT` | Порт API на хосте, по умолчанию 18080 |
 | `DB_PORT`, `TEST_DB_PORT` | Порты основной и тестовой БД, по умолчанию 55432 и 55433 |
