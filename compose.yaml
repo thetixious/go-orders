@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: orders
+      POSTGRES_DB: orders
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${DB_PORT:-55432}:5432"
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U orders -d orders"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build: .
+    image: ${COMPOSE_PROJECT_NAME:-go-orders}-api:local
+    command: ["migrate", "up"]
+    environment:
+      DATABASE_URL: postgres://orders:${POSTGRES_PASSWORD}@db:5432/orders?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    image: ${COMPOSE_PROJECT_NAME:-go-orders}-api:local
+    build: .
+    environment:
+      DATABASE_URL: postgres://orders:${POSTGRES_PASSWORD}@db:5432/orders?sslmode=disable
+    ports:
+      - "127.0.0.1:${API_PORT:-18080}:8080"
+    stop_grace_period: 15s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  test-db:
+    profiles: [test]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: orders
+      POSTGRES_DB: orders_test
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${TEST_DB_PORT:-55433}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U orders -d orders_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  data:

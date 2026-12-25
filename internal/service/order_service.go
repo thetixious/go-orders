@@ -5,7 +5,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"example.com/order-service/internal/order"
@@ -13,7 +12,6 @@ import (
 
 type OrderService struct {
 	repository order.Repository
-	statusMu   sync.Mutex
 }
 
 func NewOrderService(repository order.Repository) *OrderService {
@@ -27,7 +25,7 @@ func (s *OrderService) Create(ctx context.Context, input order.CreateOrderInput)
 
 	var total int64
 	for _, item := range input.Items {
-		if strings.TrimSpace(item.Name) == "" || item.Quantity <= 0 || item.Price <= 0 {
+		if strings.TrimSpace(item.Name) == "" || strings.ContainsRune(item.Name, 0) || item.Quantity <= 0 || item.Price <= 0 {
 			return order.Order{}, order.ErrInvalidOrder
 		}
 		quantity := int64(item.Quantity)
@@ -37,7 +35,7 @@ func (s *OrderService) Create(ctx context.Context, input order.CreateOrderInput)
 		total += item.Price * quantity
 	}
 
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	return s.repository.Create(ctx, order.Order{
 		Items:      slices.Clone(input.Items),
 		TotalPrice: total,
@@ -62,10 +60,6 @@ func (s *OrderService) UpdateStatus(ctx context.Context, id int64, status order.
 		return order.Order{}, order.ErrInvalidStatus
 	}
 
-	// Keep the read, transition check, and write together across HTTP requests.
-	s.statusMu.Lock()
-	defer s.statusMu.Unlock()
-
 	value, err := s.repository.GetByID(ctx, id)
 	if err != nil {
 		return order.Order{}, err
@@ -74,12 +68,13 @@ func (s *OrderService) UpdateStatus(ctx context.Context, id int64, status order.
 		return order.Order{}, order.ErrInvalidStatusTransition
 	}
 
+	previous := value.Status
 	value.Status = status
 	value.History = append(slices.Clone(value.History), order.StatusChange{
 		Status:    status,
-		ChangedAt: time.Now().UTC(),
+		ChangedAt: time.Now().UTC().Truncate(time.Microsecond),
 	})
-	return s.repository.Update(ctx, value)
+	return s.repository.Update(ctx, previous, value)
 }
 
 func (s *OrderService) History(ctx context.Context, id int64) ([]order.StatusChange, error) {

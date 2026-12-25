@@ -47,12 +47,15 @@ func (r *OrderRepository) List(_ context.Context) ([]order.Order, error) {
 	return result, nil
 }
 
-func (r *OrderRepository) Update(_ context.Context, value order.Order) (order.Order, error) {
+func (r *OrderRepository) Update(_ context.Context, previous order.Status, value order.Order) (order.Order, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if value.ID < 1 || value.ID > int64(len(r.items)) {
 		return order.Order{}, order.ErrOrderNotFound
+	}
+	if r.items[value.ID-1].Status != previous {
+		return order.Order{}, order.ErrInvalidStatusTransition
 	}
 	r.items[value.ID-1] = cloneOrder(value)
 	return value, nil

@@ -16,7 +16,7 @@ type repositoryStub struct {
 	create  func(order.Order) (order.Order, error)
 	getByID func(int64) (order.Order, error)
 	list    func() ([]order.Order, error)
-	update  func(order.Order) (order.Order, error)
+	update  func(order.Status, order.Order) (order.Order, error)
 }
 
 func (r repositoryStub) Create(_ context.Context, value order.Order) (order.Order, error) {
@@ -31,8 +31,8 @@ func (r repositoryStub) List(_ context.Context) ([]order.Order, error) {
 	return r.list()
 }
 
-func (r repositoryStub) Update(_ context.Context, value order.Order) (order.Order, error) {
-	return r.update(value)
+func (r repositoryStub) Update(_ context.Context, previous order.Status, value order.Order) (order.Order, error) {
+	return r.update(previous, value)
 }
 
 func TestCreateOrder(t *testing.T) {
@@ -170,7 +170,8 @@ func TestUpdateStatus(t *testing.T) {
 				}
 			}
 			if tt.err == nil {
-				repo.update = func(changed order.Order) (order.Order, error) {
+				repo.update = func(previous order.Status, changed order.Order) (order.Order, error) {
+					require.Equal(t, tt.from, previous)
 					require.Equal(t, value.ID, changed.ID)
 					require.Equal(t, tt.to, changed.Status)
 					require.Len(t, changed.History, 2)
@@ -208,7 +209,7 @@ func TestUpdateStatusRepositoryErrors(t *testing.T) {
 			name: "write failed",
 			repo: repositoryStub{
 				getByID: func(id int64) (order.Order, error) { return order.Order{ID: id, Status: order.StatusNew}, nil },
-				update:  func(order.Order) (order.Order, error) { return order.Order{}, writeErr },
+				update:  func(order.Status, order.Order) (order.Order, error) { return order.Order{}, writeErr },
 			},
 			err: writeErr,
 		},

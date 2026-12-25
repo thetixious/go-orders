@@ -1,0 +1,7 @@
+.git
+.env*
+bin
+order-service
+coverage.*
+*.test
+.DS_Store
