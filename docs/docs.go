@@ -283,6 +283,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/handler.errorResponse"
                         }
+                    },
+                    "503": {
+                        "description": "Сервис заказов недоступен",
+                        "schema": {
+                            "$ref": "#/definitions/handler.errorResponse"
+                        }
                     }
                 }
             },
@@ -292,7 +298,7 @@ const docTemplate = `{
                         "Bearer": []
                     }
                 ],
-                "description": "Только operator. Передайте непустую корзину или позиции из каталога. Сервер сверяет название и цену каждой позиции до записи. При расхождении весь заказ отклоняется с кодом INVALID_ORDER.",
+                "description": "Только operator. Передайте непустую корзину или позиции из каталога. Сервер сверяет название и цену каждой позиции до записи. При расхождении весь заказ отклоняется с кодом INVALID_ORDER.\nПри повторе с тем же ключом и теми же позициями в том же порядке возвращается 201 и текущее состояние заказа. Без ключа каждый запрос создаёт отдельный заказ.",
                 "consumes": [
                     "application/json"
                 ],
@@ -304,6 +310,12 @@ const docTemplate = `{
                 ],
                 "summary": "Создать заказ",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Ключ одной покупки для пользователя, 1–128 символов A–Z, a–z, 0–9, точка, дефис, двоеточие или подчёркивание",
+                        "name": "Idempotency-Key",
+                        "in": "header"
+                    },
                     {
                         "description": "Позиции заказа",
                         "name": "order",
@@ -322,7 +334,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Некорректный JSON, позиция или сумма заказа",
+                        "description": "Некорректный JSON, позиция, сумма или ключ (INVALID_IDEMPOTENCY_KEY)",
                         "schema": {
                             "$ref": "#/definitions/handler.errorResponse"
                         }
@@ -339,6 +351,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/handler.errorResponse"
                         }
                     },
+                    "409": {
+                        "description": "IDEMPOTENCY_CONFLICT — ключ уже занят другим составом заказа",
+                        "schema": {
+                            "$ref": "#/definitions/handler.errorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Внутренняя ошибка",
                         "schema": {
@@ -346,7 +364,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Каталог недоступен",
+                        "description": "Сервис заказов или каталог недоступен",
                         "schema": {
                             "$ref": "#/definitions/handler.errorResponse"
                         }
@@ -406,6 +424,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/handler.errorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Сервис заказов недоступен",
                         "schema": {
                             "$ref": "#/definitions/handler.errorResponse"
                         }
@@ -469,6 +493,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/handler.errorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Сервис заказов недоступен",
                         "schema": {
                             "$ref": "#/definitions/handler.errorResponse"
                         }
@@ -553,6 +583,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/handler.errorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Сервис заказов недоступен",
                         "schema": {
                             "$ref": "#/definitions/handler.errorResponse"
                         }

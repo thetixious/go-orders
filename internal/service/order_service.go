@@ -36,13 +36,33 @@ func (s *OrderService) Create(ctx context.Context, input order.CreateOrderInput)
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	return s.repository.Create(ctx, order.Order{
+	created, err := s.repository.Create(ctx, order.Order{
 		Items:      slices.Clone(input.Items),
 		TotalPrice: total,
 		Status:     order.StatusNew,
 		CreatedAt:  now,
 		History:    []order.StatusChange{{Status: order.StatusNew, ChangedAt: now}},
-	})
+	}, input.Key)
+	if err != nil {
+		return order.Order{}, err
+	}
+	return matchItems(created, input)
+}
+
+// Replay lets retries read the committed snapshot even when the catalog is offline.
+func (s *OrderService) Replay(ctx context.Context, input order.CreateOrderInput) (order.Order, error) {
+	existing, err := s.repository.GetByKey(ctx, input.Key)
+	if err != nil {
+		return order.Order{}, err
+	}
+	return matchItems(existing, input)
+}
+
+func matchItems(value order.Order, input order.CreateOrderInput) (order.Order, error) {
+	if input.Key != "" && !slices.Equal(value.Items, input.Items) {
+		return order.Order{}, order.ErrKeyConflict
+	}
+	return value, nil
 }
 
 func (s *OrderService) GetByID(ctx context.Context, id int64) (order.Order, error) {

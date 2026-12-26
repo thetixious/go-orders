@@ -6,3 +6,6 @@ services:
   cart:
     ports:
       - "127.0.0.1:${CART_PORT:-19091}:9090"
+  orders:
+    ports:
+      - "127.0.0.1:${ORDERS_PORT:-19092}:9090"

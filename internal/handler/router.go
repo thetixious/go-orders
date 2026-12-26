@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 
 	_ "example.com/order-service/docs"
@@ -14,6 +15,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	httpSwagger "github.com/swaggo/http-swagger/v2"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type OrderService interface {
@@ -25,14 +28,13 @@ type OrderService interface {
 }
 
 type Handler struct {
-	gateway Gateway
 	service OrderService
 	logger  *slog.Logger
 }
 
 // NewGateway protects all business routes. Health, Swagger and login remain public.
 func NewGateway(service OrderService, logger *slog.Logger, gateway Gateway) http.Handler {
-	h := &Handler{service: service, logger: logger, gateway: gateway}
+	h := &Handler{service: service, logger: logger}
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
 	router.Use(requestLoggingMiddleware(logger))
@@ -84,18 +86,23 @@ func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
 }
 
+var validKey = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
 // createOrder godoc
 // @Summary Создать заказ
 // @Description Только operator. Передайте непустую корзину или позиции из каталога. Сервер сверяет название и цену каждой позиции до записи. При расхождении весь заказ отклоняется с кодом INVALID_ORDER.
-// @Failure 503 {object} errorResponse "Каталог недоступен"
+// @Failure 503 {object} errorResponse "Сервис заказов или каталог недоступен"
 // @Tags orders
 // @Security Bearer
 // @Failure 401 {object} errorResponse
 // @Accept json
 // @Produce json
+// @Description При повторе с тем же ключом и теми же позициями в том же порядке возвращается 201 и текущее состояние заказа. Без ключа каждый запрос создаёт отдельный заказ.
+// @Param Idempotency-Key header string false "Ключ одной покупки для пользователя, 1–128 символов A–Z, a–z, 0–9, точка, дефис, двоеточие или подчёркивание"
+// @Failure 409 {object} errorResponse "IDEMPOTENCY_CONFLICT — ключ уже занят другим составом заказа"
 // @Param order body order.CreateOrderInput true "Позиции заказа"
 // @Success 201 {object} order.Order
-// @Failure 400 {object} errorResponse "Некорректный JSON, позиция или сумма заказа"
+// @Failure 400 {object} errorResponse "Некорректный JSON, позиция, сумма или ключ (INVALID_IDEMPOTENCY_KEY)"
 // @Failure 500 {object} errorResponse "Внутренняя ошибка"
 // @Failure 403 {object} errorResponse
 // @Router /api/v1/orders [post]
@@ -105,15 +112,12 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(input.Items) > 0 {
-		if err := h.gateway.checkPrices(r.Context(), input.Items); err != nil {
-			if errors.Is(err, order.ErrInvalidOrder) {
-				writeError(w, http.StatusBadRequest, "INVALID_ORDER", "item name or price does not match catalog")
-			} else {
-				rpcFailure(w, r, err)
-			}
+	if keys := r.Header.Values("Idempotency-Key"); len(keys) > 0 {
+		if len(keys) != 1 || !validKey.MatchString(keys[0]) {
+			writeError(w, http.StatusBadRequest, "INVALID_IDEMPOTENCY_KEY", "expected a single valid idempotency key")
 			return
 		}
+		input.Key = owner(r) + ":" + keys[0]
 	}
 
 	value, err := h.service.Create(r.Context(), input)
@@ -132,6 +136,7 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 // @Produce json
 // @Success 200 {array} order.Order
 // @Failure 500 {object} errorResponse "Внутренняя ошибка"
+// @Failure 503 {object} errorResponse "Сервис заказов недоступен"
 // @Router /api/v1/orders [get]
 func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 	values, err := h.service.List(r.Context())
@@ -153,6 +158,7 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 // @Failure 400 {object} errorResponse "Некорректный идентификатор"
 // @Failure 404 {object} errorResponse "Заказ не найден"
 // @Failure 500 {object} errorResponse "Внутренняя ошибка"
+// @Failure 503 {object} errorResponse "Сервис заказов недоступен"
 // @Router /api/v1/orders/{id} [get]
 func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 	id, ok := readOrderID(w, r)
@@ -184,6 +190,7 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 // @Failure 409 {object} errorResponse "Переход статуса запрещён"
 // @Failure 500 {object} errorResponse "Внутренняя ошибка"
 // @Failure 403 {object} errorResponse
+// @Failure 503 {object} errorResponse "Сервис заказов недоступен"
 // @Router /api/v1/orders/{id}/status [patch]
 func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 	id, ok := readOrderID(w, r)
@@ -215,6 +222,7 @@ func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 // @Failure 400 {object} errorResponse "Некорректный идентификатор"
 // @Failure 404 {object} errorResponse "Заказ не найден"
 // @Failure 500 {object} errorResponse "Внутренняя ошибка"
+// @Failure 503 {object} errorResponse "Сервис заказов недоступен"
 // @Router /api/v1/orders/{id}/history [get]
 func (h *Handler) orderHistory(w http.ResponseWriter, r *http.Request) {
 	id, ok := readOrderID(w, r)
@@ -254,6 +262,10 @@ func readOrderID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 
 func (h *Handler) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case status.Code(err) == codes.Unavailable || status.Code(err) == codes.DeadlineExceeded || status.Code(err) == codes.Canceled:
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "order service unavailable")
+	case errors.Is(err, order.ErrKeyConflict):
+		writeError(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "key already used for different items")
 	case errors.Is(err, order.ErrInvalidOrder):
 		writeError(w, http.StatusBadRequest, "INVALID_ORDER", "invalid order")
 	case errors.Is(err, order.ErrInvalidStatus):

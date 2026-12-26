@@ -16,8 +16,11 @@ services:
       retries: 30
 
   migrate:
-    build: .
-    image: ${COMPOSE_PROJECT_NAME:-go-orders}-api:local
+    build: &orders_build
+      context: .
+      args:
+        SERVICE: orders
+    image: ${COMPOSE_PROJECT_NAME:-go-orders}-orders:local
     command: ["migrate", "up"]
     environment:
       DATABASE_URL: postgres://orders:${POSTGRES_PASSWORD}@db:5432/orders?sslmode=disable
@@ -64,6 +67,20 @@ services:
     healthcheck: *rpc_health
     stop_grace_period: 15s
 
+  orders:
+    build: *orders_build
+    image: ${COMPOSE_PROJECT_NAME:-go-orders}-orders:local
+    environment:
+      DATABASE_URL: postgres://orders:${POSTGRES_PASSWORD}@db:5432/orders?sslmode=disable
+      CATALOG_ADDR: catalog:9090
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      catalog:
+        condition: service_healthy
+    healthcheck: *rpc_health
+    stop_grace_period: 15s
+
   api:
     image: ${COMPOSE_PROJECT_NAME:-go-orders}-api:local
     build: .
@@ -73,7 +90,7 @@ services:
       READER_PASSWORD: ${READER_PASSWORD:-}
       CATALOG_ADDR: catalog:9090
       CART_ADDR: cart:9090
-      DATABASE_URL: postgres://orders:${POSTGRES_PASSWORD}@db:5432/orders?sslmode=disable
+      ORDERS_ADDR: orders:9090
     ports:
       - "127.0.0.1:${API_PORT:-18080}:8080"
     stop_grace_period: 15s
@@ -82,8 +99,8 @@ services:
         condition: service_healthy
       cart:
         condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
+      orders:
+        condition: service_healthy
 
   test-db:
     profiles: [test]

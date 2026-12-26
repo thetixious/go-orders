@@ -21,7 +21,9 @@ request() {
 
 request 200 GET "$base/health"
 jq -e '.status == "ok"' "$tmp/body" >/dev/null
-request 201 POST "$orders" -d '{"items":[{"name":"Keyboard","quantity":2,"price":150000}]}'
+purchase="Idempotency-Key: $(openssl rand -hex 16)"
+items='{"items":[{"name":"Keyboard","quantity":2,"price":150000}]}'
+request 201 POST "$orders" -H "$purchase" -d "$items"
 id=$(jq -er '.id | select(. > 0)' "$tmp/body")
 jq -e '.status == "new" and .total_price == 300000' "$tmp/body" >/dev/null
 cp "$tmp/body" "$tmp/created"
@@ -50,9 +52,12 @@ check_order() {
 check_order
 
 echo "SIGTERM"
-docker compose stop api
-docker compose logs --tail=3 api
+docker compose stop api orders
+docker compose logs --tail=3 api orders
+docker compose up -d --wait --no-deps orders
 docker compose up -d --no-deps api
 curl --retry 12 --retry-connrefused --retry-delay 1 -fsS "$base/health"
+request 201 POST "$orders" -H "$purchase" -d "$items"
+cmp "$tmp/completed" "$tmp/body"
 check_order
 echo "OK: заказ $id и история совпадают до и после перезапуска."

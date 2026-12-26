@@ -316,6 +316,10 @@ paths:
           description: Внутренняя ошибка
           schema:
             $ref: '#/definitions/handler.errorResponse'
+        "503":
+          description: Сервис заказов недоступен
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
       security:
       - Bearer: []
       summary: Получить список заказов
@@ -324,10 +328,15 @@ paths:
     post:
       consumes:
       - application/json
-      description: Только operator. Передайте непустую корзину или позиции из каталога.
-        Сервер сверяет название и цену каждой позиции до записи. При расхождении весь
-        заказ отклоняется с кодом INVALID_ORDER.
+      description: |-
+        Только operator. Передайте непустую корзину или позиции из каталога. Сервер сверяет название и цену каждой позиции до записи. При расхождении весь заказ отклоняется с кодом INVALID_ORDER.
+        При повторе с тем же ключом и теми же позициями в том же порядке возвращается 201 и текущее состояние заказа. Без ключа каждый запрос создаёт отдельный заказ.
       parameters:
+      - description: Ключ одной покупки для пользователя, 1–128 символов A–Z, a–z,
+          0–9, точка, дефис, двоеточие или подчёркивание
+        in: header
+        name: Idempotency-Key
+        type: string
       - description: Позиции заказа
         in: body
         name: order
@@ -342,7 +351,7 @@ paths:
           schema:
             $ref: '#/definitions/order.Order'
         "400":
-          description: Некорректный JSON, позиция или сумма заказа
+          description: Некорректный JSON, позиция, сумма или ключ (INVALID_IDEMPOTENCY_KEY)
           schema:
             $ref: '#/definitions/handler.errorResponse'
         "401":
@@ -353,12 +362,16 @@ paths:
           description: Forbidden
           schema:
             $ref: '#/definitions/handler.errorResponse'
+        "409":
+          description: IDEMPOTENCY_CONFLICT — ключ уже занят другим составом заказа
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
         "500":
           description: Внутренняя ошибка
           schema:
             $ref: '#/definitions/handler.errorResponse'
         "503":
-          description: Каталог недоступен
+          description: Сервис заказов или каталог недоступен
           schema:
             $ref: '#/definitions/handler.errorResponse'
       security:
@@ -397,6 +410,10 @@ paths:
             $ref: '#/definitions/handler.errorResponse'
         "500":
           description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "503":
+          description: Сервис заказов недоступен
           schema:
             $ref: '#/definitions/handler.errorResponse'
       security:
@@ -439,6 +456,10 @@ paths:
             $ref: '#/definitions/handler.errorResponse'
         "500":
           description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "503":
+          description: Сервис заказов недоступен
           schema:
             $ref: '#/definitions/handler.errorResponse'
       security:
@@ -494,6 +515,10 @@ paths:
             $ref: '#/definitions/handler.errorResponse'
         "500":
           description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "503":
+          description: Сервис заказов недоступен
           schema:
             $ref: '#/definitions/handler.errorResponse'
       security:

@@ -19,8 +19,12 @@ type repositoryStub struct {
 	update  func(order.Status, order.Order) (order.Order, error)
 }
 
-func (r repositoryStub) Create(_ context.Context, value order.Order) (order.Order, error) {
+func (r repositoryStub) Create(_ context.Context, value order.Order, _ string) (order.Order, error) {
 	return r.create(value)
+}
+
+func (r repositoryStub) GetByKey(_ context.Context, _ string) (order.Order, error) {
+	return order.Order{}, order.ErrOrderNotFound
 }
 
 func (r repositoryStub) GetByID(_ context.Context, id int64) (order.Order, error) {

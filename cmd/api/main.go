@@ -13,10 +13,7 @@ import (
 
 	shop "example.com/order-service/gen/shop/v1"
 	"example.com/order-service/internal/handler"
-	"example.com/order-service/internal/repository/postgres"
-	"example.com/order-service/internal/service"
-	"example.com/order-service/migrations"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"example.com/order-service/internal/ordersrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -40,48 +37,16 @@ func main() {
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
-	url := os.Getenv("DATABASE_URL")
-	if url == "" {
-		return errors.New("DATABASE_URL is required")
-	}
-	config, err := pgxpool.ParseConfig(url)
-	if err != nil {
-		return errors.New("invalid DATABASE_URL")
-	}
-	config.MaxConns = 10
-	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	db, err := pgxpool.NewWithConfig(startup, config)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		db.Close()
-		logger.Info("database pool closed")
-	}()
-	if err := db.Ping(startup); err != nil {
-		return fmt.Errorf("connect to PostgreSQL: %w", err)
-	}
-
-	if len(os.Args) > 1 {
-		if len(os.Args) != 3 || os.Args[1] != "migrate" {
-			return errors.New("usage: order-service migrate up|down")
-		}
-		if err := migrations.Apply(startup, db, os.Args[2]); err != nil {
-			return err
-		}
-		logger.Info("migrations complete", "direction", os.Args[2])
-		return nil
-	}
-	if _, err := db.Exec(startup, "SELECT id FROM orders LIMIT 0"); err != nil {
-		return fmt.Errorf("check orders schema (run migrate up): %w", err)
-	}
-
 	address := os.Getenv("HTTP_ADDR")
 	if address == "" {
 		address = ":8080"
 	}
-	svc := service.NewOrderService(postgres.New(db))
+	orders, err := connect(os.Getenv("ORDERS_ADDR"))
+	if err != nil {
+		return err
+	}
+	defer orders.Close()
+	svc := ordersrpc.Client{RPC: shop.NewOrdersClient(orders)}
 	access, err := handler.NewAccess(os.Getenv("JWT_SECRET"), os.Getenv("OPERATOR_PASSWORD"), os.Getenv("READER_PASSWORD"))
 	if err != nil {
 		return err
@@ -129,10 +94,10 @@ func serve(ctx context.Context, server *http.Server, logger *slog.Logger) error 
 	return nil
 }
 
-// Compose exposes only the HTTP gateway. The two RPC endpoints are private to the demo network.
+// Compose exposes only the HTTP gateway. The three RPC endpoints are private to the demo network.
 func connect(target string) (*grpc.ClientConn, error) {
 	if target == "" {
-		return nil, errors.New("CATALOG_ADDR and CART_ADDR are required")
+		return nil, errors.New("ORDERS_ADDR, CATALOG_ADDR and CART_ADDR are required")
 	}
 	return grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 }

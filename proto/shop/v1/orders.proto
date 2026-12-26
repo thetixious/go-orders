@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package shop.v1;
+option go_package = "example.com/order-service/gen/shop/v1;shopv1";
+
+// Orders owns order state and the catalog check for new purchases.
+// NotFound indicates an unknown order. FailedPrecondition rejects a transition.
+// AlreadyExists means a purchase key was reused with different items.
+service Orders {
+  rpc CreateOrder(CreateOrderRequest) returns (Order);
+  rpc GetOrder(OrderID) returns (Order);
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
+  rpc UpdateStatus(UpdateStatusRequest) returns (Order);
+  rpc History(OrderID) returns (HistoryResponse);
+}
+
+message OrderItem {
+  string name = 1;
+  int64 quantity = 2;
+  int64 price = 3;
+}
+
+message CreateOrderRequest {
+  repeated OrderItem items = 1;
+  // Scoped to the authenticated principal by the gateway. Empty disables replay.
+  string idempotency_key = 2;
+}
+
+message OrderID { int64 id = 1; }
+message Order {
+  int64 id = 1;
+  repeated OrderItem items = 2;
+  int64 total_price = 3;
+  string status = 4;
+  int64 created_at_micros = 5;
+}
+message ListOrdersRequest {}
+message ListOrdersResponse { repeated Order orders = 1; }
+message UpdateStatusRequest {
+  int64 id = 1;
+  string status = 2;
+}
+message StatusEvent {
+  string status = 1;
+  int64 changed_at_micros = 2;
+}
+message HistoryResponse { repeated StatusEvent events = 1; }

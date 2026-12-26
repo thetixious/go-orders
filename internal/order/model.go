@@ -32,6 +32,7 @@ type Order struct {
 }
 
 type CreateOrderInput struct {
+	Key   string `json:"-"`
 	Items []Item `json:"items" binding:"required,min=1"`
 }
 

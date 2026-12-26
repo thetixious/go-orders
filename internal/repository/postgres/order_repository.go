@@ -13,10 +13,16 @@ type Repository struct{ db *pgxpool.Pool }
 
 func New(db *pgxpool.Pool) *Repository { return &Repository{db: db} }
 
-func (r *Repository) Create(ctx context.Context, value order.Order) (order.Order, error) {
+func (r *Repository) Create(ctx context.Context, value order.Order, key string) (order.Order, error) {
 	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `INSERT INTO orders(total_price,status,created_at)
-   VALUES ($1,$2,$3) RETURNING id,created_at`, value.TotalPrice, value.Status, value.CreatedAt).Scan(&value.ID, &value.CreatedAt)
+		err := tx.QueryRow(ctx, `INSERT INTO orders(total_price,status,created_at,idempotency_key)
+   VALUES ($1,$2,$3,NULLIF($4,'')) ON CONFLICT (idempotency_key) DO NOTHING
+   RETURNING id,created_at`, value.TotalPrice, value.Status, value.CreatedAt, key).Scan(&value.ID, &value.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A concurrent insert won. A new statement sees its committed items and history.
+			value, err = readOne(ctx, tx, " WHERE o.idempotency_key=$1", key)
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -80,7 +86,19 @@ func scanOrder(row pgx.CollectableRow) (order.Order, error) {
 }
 
 func (r *Repository) GetByID(ctx context.Context, id int64) (order.Order, error) {
-	rows, err := r.db.Query(ctx, selectOrders+" WHERE o.id=$1", id)
+	return readOne(ctx, r.db, " WHERE o.id=$1", id)
+}
+
+func (r *Repository) GetByKey(ctx context.Context, key string) (order.Order, error) {
+	return readOne(ctx, r.db, " WHERE o.idempotency_key=$1", key)
+}
+
+type queryer interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func readOne(ctx context.Context, db queryer, where string, arg any) (order.Order, error) {
+	rows, err := db.Query(ctx, selectOrders+where, arg)
 	if err != nil {
 		return order.Order{}, err
 	}

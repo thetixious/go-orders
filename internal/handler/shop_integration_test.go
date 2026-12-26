@@ -13,9 +13,9 @@ import (
 	"example.com/order-service/internal/cart"
 	"example.com/order-service/internal/catalog"
 	"example.com/order-service/internal/handler"
-	"example.com/order-service/internal/repository/memory"
-	"example.com/order-service/internal/service"
+	"example.com/order-service/internal/repository/postgres"
 	"example.com/order-service/internal/testdb"
+	"example.com/order-service/migrations"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -23,7 +23,7 @@ import (
 )
 
 // Each client connects to a separate gRPC server over an in-process socket.
-// The independent Compose scenario also exercises container DNS and the order DB.
+// The Compose scenario also exercises container DNS and process restarts.
 func connectRPC(t *testing.T, register func(*grpc.Server)) *grpc.ClientConn {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
@@ -50,10 +50,15 @@ func TestShopGateway(t *testing.T) {
 	readerPassword := strings.Repeat("r", 32)
 	access, err := handler.NewAccess(strings.Repeat("k", 32), operatorPassword, readerPassword)
 	require.NoError(t, err)
-	router := handler.NewGateway(service.NewOrderService(memory.NewOrderRepository()), slog.Default(), handler.Gateway{Access: access, Catalog: shop.NewCatalogClient(catalogConn), Cart: shop.NewCartClient(cartConn)})
-	call := func(method, path, body, token string, want int) string {
+	ordersDB := testdb.New(t)
+	require.NoError(t, migrations.Apply(t.Context(), ordersDB, "up"))
+	router := handler.NewGateway(ordersClient(t, catalogConn, postgres.New(ordersDB)), slog.Default(), handler.Gateway{Access: access, Catalog: shop.NewCatalogClient(catalogConn), Cart: shop.NewCartClient(cartConn)})
+	call := func(method, path, body, token string, want int, key ...string) string {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
+		if len(key) > 0 {
+			req.Header.Set("Idempotency-Key", key[0])
+		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -97,13 +102,14 @@ func TestShopGateway(t *testing.T) {
 	require.JSONEq(t, "[]", call("GET", "orders", "", op, 200))
 	require.JSONEq(t, snapshot, call("GET", "cart", "", op, 200))
 	require.Contains(t, call("DELETE", "orders/1", "", op, 405), "METHOD_NOT_ALLOWED")
-	value := call("POST", "orders", snapshot, op, 201)
+	value := call("POST", "orders", snapshot, op, 201, "purchase-1")
 	require.Contains(t, value, `"total_price":300000`)
 	require.JSONEq(t, empty, call("DELETE", "cart", "", op, 200))
 	require.Contains(t, call("GET", "cart", "", viewer, 200), "Mouse")
 	require.JSONEq(t, value, call("GET", "orders/1", "", op, 200))
 	require.NoError(t, catalogConn.Close())
 	call("GET", "catalog", "", op, 503)
+	require.JSONEq(t, value, call("POST", "orders", snapshot, op, 201, "purchase-1"))
 	require.Contains(t, call("POST", "orders", snapshot, op, 503), "SERVICE_UNAVAILABLE")
 	require.JSONEq(t, "["+value+"]", call("GET", "orders", "", op, 200))
 	require.JSONEq(t, value, call("GET", "orders/1", "", op, 200))

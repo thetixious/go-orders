@@ -14,7 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Gateway translates the public HTTP contract to the two private gRPC contracts.
+// Gateway translates the public HTTP contract to the private gRPC contracts.
 type Gateway struct {
 	Access  *Access
 	Catalog shop.CatalogClient
@@ -75,27 +75,6 @@ func (g *Gateway) listProducts(w http.ResponseWriter, r *http.Request) {
 		products = append(products, product{ID: p.Id, Name: p.Name, Price: p.Price})
 	}
 	writeJSON(w, 200, products)
-}
-
-// The original POST contract identifies items by name. Check every quoted
-// price against one catalog snapshot before starting the order transaction.
-func (g *Gateway) checkPrices(ctx context.Context, items []order.Item) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	list, err := g.Catalog.ListProducts(ctx, &shop.ListProductsRequest{})
-	if err != nil {
-		return err
-	}
-	prices := make(map[string]int64, len(list.Products))
-	for _, p := range list.Products {
-		prices[p.Name] = p.Price
-	}
-	for _, item := range items {
-		if price, ok := prices[item.Name]; !ok || price != item.Price {
-			return order.ErrInvalidOrder
-		}
-	}
-	return nil
 }
 
 func owner(r *http.Request) string { return r.Context().Value(principalKey{}).(string) }

@@ -13,11 +13,14 @@ import (
 	"example.com/order-service/internal/catalog"
 	"example.com/order-service/internal/handler"
 	"example.com/order-service/internal/order"
+	"example.com/order-service/internal/ordersrpc"
 	"example.com/order-service/internal/repository/memory"
 	"example.com/order-service/internal/service"
 	"github.com/go-openapi/spec"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const base = "/api/v1/orders"
@@ -25,6 +28,14 @@ const base = "/api/v1/orders"
 type testAPI struct {
 	http.Handler
 	token string
+}
+
+func ordersClient(t *testing.T, catalog *grpc.ClientConn, repo order.Repository) ordersrpc.Client {
+	t.Helper()
+	conn := connectRPC(t, func(s *grpc.Server) {
+		shop.RegisterOrdersServer(s, &ordersrpc.Server{Service: service.NewOrderService(repo), Catalog: shop.NewCatalogClient(catalog)})
+	})
+	return ordersrpc.Client{RPC: shop.NewOrdersClient(conn)}
 }
 
 func newTestAPI(t *testing.T, svc handler.OrderService) testAPI {
@@ -35,6 +46,9 @@ func newTestAPI(t *testing.T, svc handler.OrderService) testAPI {
 	conn := connectRPC(t, func(server *grpc.Server) {
 		shop.RegisterCatalogServer(server, &catalog.Server{})
 	})
+	if svc == nil {
+		svc = ordersClient(t, conn, memory.NewOrderRepository())
+	}
 	api := testAPI{Handler: handler.NewGateway(svc, slog.Default(), handler.Gateway{
 		Access: access, Catalog: shop.NewCatalogClient(conn),
 	})}
@@ -50,10 +64,13 @@ func newTestAPI(t *testing.T, svc handler.OrderService) testAPI {
 	return api
 }
 
-func request(t *testing.T, router testAPI, method, path, body string, status int) string {
+func request(t *testing.T, router testAPI, method, path, body string, status int, keys ...string) string {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	for _, key := range keys {
+		req.Header.Add("Idempotency-Key", key)
+	}
 	if router.token != "" {
 		req.Header.Set("Authorization", "Bearer "+router.token)
 	}
@@ -66,7 +83,7 @@ func request(t *testing.T, router testAPI, method, path, body string, status int
 }
 
 func TestOrderAPI(t *testing.T) {
-	router := newTestAPI(t, service.NewOrderService(memory.NewOrderRepository()))
+	router := newTestAPI(t, nil)
 	require.JSONEq(t, `{"status":"ok"}`, request(t, router, "GET", "/health", "", 200))
 	require.JSONEq(t, "[]", request(t, router, "GET", base, "", 200))
 	body := request(t, router, "POST", base, `{"items":[{"name":"Keyboard","quantity":2,"price":150000}]}`, 201)
@@ -95,7 +112,7 @@ func TestOrderAPI(t *testing.T) {
 }
 
 func TestRequestErrors(t *testing.T) {
-	router := newTestAPI(t, service.NewOrderService(memory.NewOrderRepository()))
+	router := newTestAPI(t, nil)
 	for _, tc := range []struct {
 		method, path, body string
 		status             int
@@ -125,6 +142,20 @@ func (failingService) List(ctx context.Context) ([]order.Order, error) {
 	return nil, ctx.Err()
 }
 
+func TestOrdersUnavailable(t *testing.T) {
+	conn := connectRPC(t, func(s *grpc.Server) {
+		shop.RegisterOrdersServer(s, unavailableOrders{})
+	})
+	api := newTestAPI(t, ordersrpc.Client{RPC: shop.NewOrdersClient(conn)})
+	require.Contains(t, request(t, api, "GET", base, "", 503), "SERVICE_UNAVAILABLE")
+}
+
+type unavailableOrders struct{ shop.UnimplementedOrdersServer }
+
+func (unavailableOrders) ListOrders(context.Context, *shop.ListOrdersRequest) (*shop.ListOrdersResponse, error) {
+	return nil, status.Error(codes.Unavailable, "orders unavailable")
+}
+
 func TestRequestCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -151,7 +182,7 @@ func TestRoutingErrors(t *testing.T) {
 }
 
 func TestRejectUntrustedPrices(t *testing.T) {
-	router := newTestAPI(t, service.NewOrderService(memory.NewOrderRepository()))
+	router := newTestAPI(t, nil)
 	for _, item := range []string{
 		`{"name":"Keyboard","quantity":2,"price":1}`,
 		`{"name":"Unknown","quantity":1,"price":150000}`,
@@ -186,7 +217,14 @@ func TestSwaggerContract(t *testing.T) {
 	create := full.Paths.Paths[base].Post
 	require.NotNil(t, create)
 	require.NotEmpty(t, create.Security)
-	for _, code := range []int{401, 403, 503} {
+	var hasKey bool
+	for _, param := range create.Parameters {
+		if param.Name == "Idempotency-Key" && param.In == "header" && !param.Required {
+			hasKey = true
+		}
+	}
+	require.True(t, hasKey)
+	for _, code := range []int{400, 401, 403, 409, 503} {
 		require.Contains(t, create.Responses.StatusCodeResponses, code)
 	}
 	cart := full.Paths.Paths["/api/v1/cart"]
@@ -202,4 +240,22 @@ func TestSwaggerContract(t *testing.T) {
 	items := full.Definitions["order.CreateOrderInput"].Properties["items"]
 	require.NotNil(t, items.MinItems)
 	require.EqualValues(t, 1, *items.MinItems)
+}
+
+func TestIdempotencyKey(t *testing.T) {
+	api := newTestAPI(t, nil)
+	const body = `{"items":[{"name":"Keyboard","quantity":2,"price":150000}]}`
+	for _, keys := range [][]string{{""}, {"a b"}, {"a,b"}, {"a", "b"}, {strings.Repeat("a", 129)}} {
+		require.Contains(t, request(t, api, "POST", base, body, 400, keys...), "INVALID_IDEMPOTENCY_KEY")
+	}
+	key := strings.Repeat("k", 128)
+	require.Contains(t, request(t, api, "POST", base, strings.Replace(body, "150000", "1", 1), 400, key), "INVALID_ORDER")
+	original := request(t, api, "POST", base, body, 201, key)
+	require.NotContains(t, original, key)
+	require.JSONEq(t, original, request(t, api, "POST", base, "  "+body, 201, key))
+	require.Contains(t, request(t, api, "POST", base, strings.Replace(body, "2", "3", 1), 409, key), "IDEMPOTENCY_CONFLICT")
+	require.JSONEq(t, "["+original+"]", request(t, api, "GET", base, "", 200))
+	request(t, api, "POST", base, body, 201, "next-1")
+	request(t, api, "POST", base, body, 201)
+	request(t, api, "POST", base, body, 201)
 }

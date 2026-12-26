@@ -39,9 +39,18 @@ cp "$tmp/body" "$tmp/cart"
 jq '.items[0].price = 1' "$tmp/cart" > "$tmp/changed"
 call 400 POST "$orders" "$operator" --data-binary "@$tmp/changed"
 jq -e '.code == "INVALID_ORDER"' "$tmp/body" >/dev/null
-call 201 POST "$orders" "$operator" --data-binary "@$tmp/cart"
+purchase="Idempotency-Key: $(openssl rand -hex 16)"
+call 201 POST "$orders" "$operator" -H "$purchase" --data-binary "@$tmp/cart"
 jq -e --argjson price "$price" '.status == "new" and .total_price == 2 * $price' "$tmp/body" >/dev/null
 id=$(jq -er '.id' "$tmp/body")
+cp "$tmp/body" "$tmp/original"
+call 201 POST "$orders" "$operator" -H "$purchase" --data-binary "@$tmp/cart"
+cmp "$tmp/original" "$tmp/body"
+jq '.items[0].quantity += 1' "$tmp/cart" > "$tmp/other"
+call 409 POST "$orders" "$operator" -H "$purchase" --data-binary "@$tmp/other"
+jq -e '.code == "IDEMPOTENCY_CONFLICT"' "$tmp/body" >/dev/null
+call 200 GET "$orders/$id/history" "$operator"
+jq -e 'map(.status) == ["new"]' "$tmp/body" >/dev/null
 call 200 DELETE "$api/cart" "$operator"
 jq -e '.items == []' "$tmp/body" >/dev/null
 call 200 GET "$orders/$id" "$reader"

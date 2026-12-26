@@ -26,6 +26,15 @@ func TestMigrations(t *testing.T) {
 	db := testDB(t)
 	require.NoError(t, migrations.Apply(ctx, db, "up"))
 	require.NoError(t, migrations.Apply(ctx, db, "down"))
+	// Upgrade a database containing an order from the original schema.
+	var legacyID int64
+	require.NoError(t, db.QueryRow(ctx, "INSERT INTO orders(total_price,status,created_at) VALUES (10,'new',now()) RETURNING id").Scan(&legacyID))
+	require.NoError(t, migrations.Apply(ctx, db, "up"))
+	var noKey bool
+	require.NoError(t, db.QueryRow(ctx, "SELECT idempotency_key IS NULL FROM orders WHERE id=$1", legacyID).Scan(&noKey))
+	require.True(t, noKey)
+	require.NoError(t, migrations.Apply(ctx, db, "down"))
+	require.NoError(t, migrations.Apply(ctx, db, "down"))
 	var removed bool
 	require.NoError(t, db.QueryRow(ctx, `SELECT to_regclass('orders') IS NULL AND to_regclass('order_items') IS NULL AND to_regclass('status_history') IS NULL`).Scan(&removed))
 	require.True(t, removed)
@@ -72,10 +81,12 @@ func TestRollback(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	svc := service.NewOrderService(postgres.New(db))
+	purchase := input
+	purchase.Key = "retry-rollback"
 	// Reject the final INSERT after the order and its items have been written.
 	_, err := db.Exec(ctx, "ALTER TABLE status_history ADD CONSTRAINT reject_new CHECK (status <> 'new')")
 	require.NoError(t, err)
-	_, err = svc.Create(ctx, input)
+	_, err = svc.Create(ctx, purchase)
 	require.ErrorContains(t, err, "reject_new")
 	for _, table := range []string{"orders", "order_items", "status_history"} {
 		var count int
@@ -84,7 +95,7 @@ func TestRollback(t *testing.T) {
 	}
 	_, err = db.Exec(ctx, "ALTER TABLE status_history DROP CONSTRAINT reject_new")
 	require.NoError(t, err)
-	created, err := svc.Create(ctx, input)
+	created, err := svc.Create(ctx, purchase)
 	require.NoError(t, err)
 	_, err = db.Exec(ctx, "ALTER TABLE status_history ADD CONSTRAINT reject_processing CHECK (status <> 'processing')")
 	require.NoError(t, err)
@@ -120,4 +131,57 @@ func TestConcurrentUpdates(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, value.History, 2)
 	require.Equal(t, value.Status, value.History[1].Status)
+}
+
+func TestConcurrentCreate(t *testing.T) {
+	ctx := t.Context()
+	db := testDB(t)
+	svc := service.NewOrderService(postgres.New(db))
+	purchase := input
+	purchase.Key = "operator:purchase-1"
+	type result struct {
+		value order.Order
+		err   error
+	}
+	results := make(chan result, 12)
+	start := make(chan struct{})
+	for i := 0; i < cap(results); i++ {
+		go func() {
+			<-start
+			value, err := svc.Create(ctx, purchase)
+			results <- result{value, err}
+		}()
+	}
+	close(start)
+	var original order.Order
+	for i := 0; i < cap(results); i++ {
+		res := <-results
+		require.NoError(t, res.err)
+		if i == 0 {
+			original = res.value
+		}
+		require.Equal(t, original, res.value)
+	}
+	orders, err := svc.List(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []order.Order{original}, orders)
+	require.Len(t, original.History, 1)
+	require.Equal(t, purchase.Items, original.Items)
+	changed := purchase
+	changed.Items = purchase.Items[:1]
+	_, err = svc.Create(ctx, changed)
+	require.ErrorIs(t, err, order.ErrKeyConflict)
+	updated, err := svc.UpdateStatus(ctx, original.ID, order.StatusProcessing)
+	require.NoError(t, err)
+	replay, err := service.NewOrderService(postgres.New(db)).Replay(ctx, purchase)
+	require.NoError(t, err)
+	require.Equal(t, updated, replay)
+	for _, key := range []string{"operator:second", "", ""} {
+		purchase.Key = key
+		_, err = svc.Create(ctx, purchase)
+		require.NoError(t, err)
+	}
+	orders, err = svc.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, orders, 4)
 }

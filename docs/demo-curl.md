@@ -1,6 +1,6 @@
 # Как запустить сервис заказов и проверить API через curl
 
-Выполняй блоки по порядку в одной вкладке Bash из корня репозитория. Docker Compose поднимает API, каталог, корзину и обе БД. Мигратор применяет схему до старта API. База может содержать старые заказы. Для проверки подмены сравним количество записей до и после запроса.
+Выполняй блоки по порядку в одной вкладке Bash из корня репозитория. Docker Compose поднимает шлюз, Orders, каталог, корзину и обе БД. Мигратор применяет схему до старта API. База может содержать старые заказы. Для проверки подмены сравним количество записей до и после запроса.
 
 ## 1. Проверь инструменты и ветку
 
@@ -41,7 +41,7 @@ echo "$BASE/swagger/index.html"
 curl -fsS "$BASE/swagger/doc.json" | jq '[.paths[] | keys[]] | length'
 ```
 
-Ожидай `{"status":"ok"}` и 11 операций в Swagger. В списке будут api, catalog, cart, db и cart-db. Мигратор завершается с кодом 0. На стандартных настройках можно открыть [Swagger UI](http://127.0.0.1:18080/swagger/index.html). При нестандартном порте используй напечатанный адрес.
+Ожидай `{"status":"ok"}` и 11 операций в Swagger. В списке будут api, orders, catalog, cart, db и cart-db. Мигратор завершается с кодом 0. На стандартных настройках можно открыть [Swagger UI](http://127.0.0.1:18080/swagger/index.html). При нестандартном порте используй напечатанный адрес.
 
 ## 3. Получи два токена и проверь права
 
@@ -96,10 +96,14 @@ test -n "$BEFORE" && test "$BEFORE" = "$AFTER" && echo "OK. Новый зака�
 
 ## 6. Создай правильный заказ и возьми ID из ответа
 
-Используй исходный CART. Команда POST создаёт новый заказ при каждом успешном запуске. Если 201 уже получен, для повторного чтения достаточно шага 7.
+Сгенерируй ключ один раз для новой покупки. Если соединение оборвалось, повторяй POST с сохранённым ключом и исходным CART. Новый ключ означает новую покупку. Без заголовка каждый успешный POST создаёт заказ.
 
 ```bash
-created=$(api -fsS -D - -X POST "$ORDERS" -d "$CART")
+KEY=$(openssl rand -hex 16)
+```
+
+```bash
+created=$(api -fsS -D - -X POST "$ORDERS" -H "Idempotency-Key: $KEY" -d "$CART")
 printf '%s\n' "$created" | head -1
 body=$(printf '%s\n' "$created" | tail -1)
 echo "$body" | jq .
@@ -108,7 +112,18 @@ URL="$ORDERS/$ID"
 echo "$URL"
 ```
 
-Проверь 201 Created, статус new и total_price = 300000. Удаление корзины выполняй только после 201. Если в ID пусто, сначала проверь токен и доступность каталога. Удаление корзины выполняется отдельно. Следующая команда уместна только когда в ней осталась одна демонстрационная клавиатура в количестве двух штук. Она очистит все позиции текущей учётной записи.
+Проверь 201 Created, статус new и total_price = 300000. Повтори покупку и попробуй изменить количество под тем же ключом.
+
+```bash
+api -i "$ORDERS" -H "Idempotency-Key: $KEY" -d "$CART"
+other=$(echo "$CART" | jq -c '.items[0].quantity += 1')
+api -i "$ORDERS" -H "Idempotency-Key: $KEY" -d "$other"
+api -fsS "$ORDERS" | jq length
+```
+
+Первый ответ вернёт 201 и тот же ID. Второй вернёт 409 IDEMPOTENCY_CONFLICT. В списке прибавился один заказ по сравнению с шагом 5.
+
+Удаление корзины выполняй только после 201. Если в ID пусто, сначала проверь токен и доступность каталога. Удаление корзины выполняется отдельно. Следующая команда уместна только когда в ней осталась одна демонстрационная клавиатура в количестве двух штук. Она очистит все позиции текущей учётной записи.
 
 ```bash
 current=$(api -fsS "$V1/cart")
@@ -164,12 +179,15 @@ compare_order
 
 Ожидай 409 INVALID_STATUS_TRANSITION, completed, три события и OK. Попытка отменить завершённый заказ отклоняется до записи. Для успешной отмены создай новый заказ и первым PATCH отправь cancelled.
 
-## 10. Перезапусти только API
+## 10. Перезапусти шлюз и Orders
 
 ```bash
-docker compose restart api
+docker compose stop api orders
+docker compose up -d --wait --no-deps orders
+docker compose up -d --no-deps api
 curl -fsS --retry 12 --retry-delay 1 --retry-connrefused "$BASE/health"
-docker compose logs --tail=16 api
+docker compose logs --tail=8 api orders
+api -fsS "$ORDERS" -H "Idempotency-Key: $KEY" -d "$CART" | jq '{id,status}'
 compare_order
 ```
 
@@ -188,13 +206,13 @@ api -i -X DELETE "$URL"
 
 ## 12. Запусти все тесты с PostgreSQL
 
-Для этого блока нужен Go на хосте с поддержкой детектора гонок. Здесь используется отдельная база orders_test. Имя базы проверяется в internal/testdb/database.go. Смотри строки PASS для TestShopGateway, TestRollback и TestConcurrentUpdates. Если видишь SKIP, проверь доступность test-db и экспорт переменной в этой вкладке.
+Для этого блока нужен Go на хосте с поддержкой детектора гонок. Здесь используется отдельная база orders_test. Имя базы проверяется в internal/testdb/database.go. Смотри строки PASS для TestShopGateway, TestRollback, TestConcurrentCreate и TestConcurrentUpdates. Если видишь SKIP, проверь доступность test-db и экспорт переменной в этой вкладке.
 
 ```bash
 docker compose up -d --wait test-db
 TEST_PORT=$(docker compose port test-db 5432)
 export TEST_DATABASE_URL="postgres://orders:$POSTGRES_PASSWORD@$TEST_PORT/orders_test?sslmode=disable"
-go test -count=1 -v ./internal/handler -run '^Test(ShopGateway|SwaggerContract|GatewayAuthorization)$'
+go test -count=1 -v ./internal/handler -run '^Test(ShopGateway|IdempotencyKey|SwaggerContract|GatewayAuthorization)$'
 go test -count=1 -v ./internal/repository/postgres
 go test -count=1 ./...
 go test -race -count=1 ./...
@@ -221,6 +239,6 @@ docker compose --profile test down
 | В браузере 401 | Вызови шаг 3. В Swagger введи префикс Bearer и действующий токен. |
 | 403 при создании | Проверь, что TOKEN получен для operator. reader читает заказы и меняет свою корзину. |
 | Неожиданный 400 | Проверь непустой items, название, количество и цену из GET каталога. Прочитай code и error. |
-| 503 при оформлении | Выполни docker compose ps -a и docker compose logs --tail=20 catalog cart. |
+| 503 при оформлении | Выполни docker compose ps -a и docker compose logs --tail=20 orders catalog cart. |
 | Нет ID или 404 | Изучи ответ последнего POST. Для чтения используй его id и текущий адрес API. |
 | Нужна быстрая репетиция | После шага 2 на пустой корзине выполни bash scripts/demo-shop.sh, затем bash scripts/demo.sh. Оба сценария создают заказы. |
