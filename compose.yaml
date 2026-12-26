@@ -68,7 +68,6 @@ services:
     image: ${COMPOSE_PROJECT_NAME:-go-orders}-api:local
     build: .
     environment:
-      API_MODE: shop
       JWT_SECRET: ${JWT_SECRET:-}
       OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-}
       READER_PASSWORD: ${READER_PASSWORD:-}

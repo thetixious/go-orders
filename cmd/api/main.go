@@ -82,29 +82,21 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		address = ":8080"
 	}
 	svc := service.NewOrderService(postgres.New(db))
-	var router http.Handler
-	switch os.Getenv("API_MODE") {
-	case "shop", "":
-		access, err := handler.NewAccess(os.Getenv("JWT_SECRET"), os.Getenv("OPERATOR_PASSWORD"), os.Getenv("READER_PASSWORD"))
-		if err != nil {
-			return err
-		}
-		catalog, err := connect(os.Getenv("CATALOG_ADDR"))
-		if err != nil {
-			return err
-		}
-		defer catalog.Close()
-		cart, err := connect(os.Getenv("CART_ADDR"))
-		if err != nil {
-			return err
-		}
-		defer cart.Close()
-		router = handler.NewGateway(svc, logger, handler.Gateway{Access: access, Catalog: shop.NewCatalogClient(catalog), Cart: shop.NewCartClient(cart)})
-	case "orders":
-		router = handler.NewRouter(svc, logger)
-	default:
-		return errors.New("API_MODE must be shop or orders")
+	access, err := handler.NewAccess(os.Getenv("JWT_SECRET"), os.Getenv("OPERATOR_PASSWORD"), os.Getenv("READER_PASSWORD"))
+	if err != nil {
+		return err
 	}
+	catalog, err := connect(os.Getenv("CATALOG_ADDR"))
+	if err != nil {
+		return err
+	}
+	defer catalog.Close()
+	cart, err := connect(os.Getenv("CART_ADDR"))
+	if err != nil {
+		return err
+	}
+	defer cart.Close()
+	router := handler.NewGateway(svc, logger, handler.Gateway{Access: access, Catalog: shop.NewCatalogClient(catalog), Cart: shop.NewCartClient(cart)})
 	server := &http.Server{
 		Addr:              address,
 		Handler:           router,
@@ -140,7 +132,7 @@ func serve(ctx context.Context, server *http.Server, logger *slog.Logger) error 
 // Compose exposes only the HTTP gateway. The two RPC endpoints are private to the demo network.
 func connect(target string) (*grpc.ClientConn, error) {
 	if target == "" {
-		return nil, errors.New("CATALOG_ADDR and CART_ADDR are required in shop mode")
+		return nil, errors.New("CATALOG_ADDR and CART_ADDR are required")
 	}
 	return grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 }

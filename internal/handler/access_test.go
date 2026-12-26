@@ -54,6 +54,8 @@ func TestGatewayAuthorization(t *testing.T) {
 	for _, path := range []string{orders, orders + "/1", orders + "/1/history", "/api/v1/catalog", "/api/v1/cart"} {
 		call("GET", path, "", "", 401)
 	}
+	call("PUT", "/api/v1/cart/items/1", "", "", 401)
+	call("DELETE", "/api/v1/cart", "", "", 401)
 	call("PATCH", orders+"/1/status", "", "", 401)
 	call("POST", orders, "", "", 401)
 	viewer := login("reader", readPass)

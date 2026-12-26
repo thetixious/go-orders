@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 
+	_ "example.com/order-service/docs"
 	"example.com/order-service/internal/order"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -24,21 +25,13 @@ type OrderService interface {
 }
 
 type Handler struct {
-	gateway *Gateway
+	gateway Gateway
 	service OrderService
 	logger  *slog.Logger
 }
 
-func NewRouter(service OrderService, logger *slog.Logger) http.Handler {
-	return newRouter(service, logger, nil)
-}
-
 // NewGateway protects all business routes. Health, Swagger and login remain public.
 func NewGateway(service OrderService, logger *slog.Logger, gateway Gateway) http.Handler {
-	return newRouter(service, logger, &gateway)
-}
-
-func newRouter(service OrderService, logger *slog.Logger, gateway *Gateway) http.Handler {
 	h := &Handler{service: service, logger: logger, gateway: gateway}
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
@@ -59,21 +52,12 @@ func newRouter(service OrderService, logger *slog.Logger, gateway *Gateway) http
 
 	router.Get("/health", h.health)
 	router.Get("/swagger/*", httpSwagger.Handler(httpSwagger.URL("/swagger/doc.json")))
-	if gateway != nil {
-		router.Post("/api/v1/auth/token", gateway.Access.token)
-	} else {
-		router.Get("/swagger/doc.json", ordersSwagger())
-	}
+	router.Post("/api/v1/auth/token", gateway.Access.token)
 	router.Group(func(api chi.Router) {
-		if gateway != nil {
-			api.Use(gateway.Access.authorize)
-			gateway.routes(api)
-		}
+		api.Use(gateway.Access.authorize)
+		gateway.routes(api)
 		api.Route("/api/v1/orders", func(r chi.Router) {
-			write := r
-			if gateway != nil {
-				write = r.With(requireOperator)
-			}
+			write := r.With(requireOperator)
 			write.Post("/", h.createOrder)
 			r.Get("/", h.listOrders)
 			r.Get("/{id}", h.getOrder)
@@ -102,7 +86,7 @@ func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 
 // createOrder godoc
 // @Summary Создать заказ
-// @Description В режиме shop укажите название и цену из каталога. При расхождении сервер отклонит весь заказ.
+// @Description Только operator. Передайте непустую корзину или позиции из каталога. Сервер сверяет название и цену каждой позиции до записи. При расхождении весь заказ отклоняется с кодом INVALID_ORDER.
 // @Failure 503 {object} errorResponse "Каталог недоступен"
 // @Tags orders
 // @Security Bearer
@@ -121,7 +105,7 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.gateway != nil && len(input.Items) > 0 {
+	if len(input.Items) > 0 {
 		if err := h.gateway.checkPrices(r.Context(), input.Items); err != nil {
 			if errors.Is(err, order.ErrInvalidOrder) {
 				writeError(w, http.StatusBadRequest, "INVALID_ORDER", "item name or price does not match catalog")
