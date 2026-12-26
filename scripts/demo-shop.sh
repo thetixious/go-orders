@@ -36,6 +36,9 @@ jq -e '.items == []' "$tmp/body" >/dev/null
 call 200 GET "$api/cart" "$operator"
 jq -e --argjson price "$price" '.items | length == 1 and .[0].quantity == 2 and .[0].price == $price' "$tmp/body" >/dev/null
 cp "$tmp/body" "$tmp/cart"
+jq '.items[0].price = 1' "$tmp/cart" > "$tmp/changed"
+call 400 POST "$orders" "$operator" --data-binary "@$tmp/changed"
+jq -e '.code == "INVALID_ORDER"' "$tmp/body" >/dev/null
 call 201 POST "$orders" "$operator" --data-binary "@$tmp/cart"
 jq -e --argjson price "$price" '.status == "new" and .total_price == 2 * $price' "$tmp/body" >/dev/null
 id=$(jq -er '.id' "$tmp/body")

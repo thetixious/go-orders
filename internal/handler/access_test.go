@@ -8,11 +8,14 @@ import (
 	"testing"
 	"time"
 
+	shop "example.com/order-service/gen/shop/v1"
+	"example.com/order-service/internal/catalog"
 	"example.com/order-service/internal/handler"
 	"example.com/order-service/internal/repository/memory"
 	"example.com/order-service/internal/service"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
 
 func TestGatewayAuthorization(t *testing.T) {
@@ -20,7 +23,8 @@ func TestGatewayAuthorization(t *testing.T) {
 	opPass, readPass := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	access, err := handler.NewAccess(key, opPass, readPass)
 	require.NoError(t, err)
-	router := handler.NewGateway(service.NewOrderService(memory.NewOrderRepository()), slog.Default(), handler.Gateway{Access: access})
+	catalogConn := connectRPC(t, func(s *grpc.Server) { shop.RegisterCatalogServer(s, &catalog.Server{}) })
+	router := handler.NewGateway(service.NewOrderService(memory.NewOrderRepository()), slog.Default(), handler.Gateway{Access: access, Catalog: shop.NewCatalogClient(catalogConn)})
 	call := func(method, path, body, token string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))

@@ -73,12 +73,12 @@
                 "tags": [
                     "cart"
                 ],
-                "summary": "Получить корзину. Тело ответа можно передать в POST /api/v1/orders.",
+                "summary": "Получить корзину. Непустую корзину можно передать в POST /api/v1/orders.",
                 "responses": {
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/order.CreateOrderInput"
+                            "$ref": "#/definitions/handler.cartResponse"
                         }
                     },
                     "401": {
@@ -112,7 +112,7 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/order.CreateOrderInput"
+                            "$ref": "#/definitions/handler.cartResponse"
                         }
                     },
                     "401": {
@@ -172,7 +172,7 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/order.CreateOrderInput"
+                            "$ref": "#/definitions/handler.cartResponse"
                         }
                     },
                     "400": {
@@ -285,6 +285,7 @@
                         "Bearer": []
                     }
                 ],
+                "description": "В режиме shop укажите название и цену из каталога. При расхождении сервер отклонит весь заказ.",
                 "consumes": [
                     "application/json"
                 ],
@@ -314,7 +315,7 @@
                         }
                     },
                     "400": {
-                        "description": "Некорректный JSON или невалидный заказ",
+                        "description": "Некорректный JSON, позиция или сумма заказа",
                         "schema": {
                             "$ref": "#/definitions/handler.errorResponse"
                         }
@@ -333,6 +334,12 @@
                     },
                     "500": {
                         "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/handler.errorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Каталог недоступен",
                         "schema": {
                             "$ref": "#/definitions/handler.errorResponse"
                         }
@@ -573,6 +580,20 @@
         }
     },
     "definitions": {
+        "handler.cartResponse": {
+            "type": "object",
+            "required": [
+                "items"
+            ],
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/order.Item"
+                    }
+                }
+            }
+        },
         "handler.errorResponse": {
             "type": "object",
             "properties": {
@@ -685,7 +706,7 @@
                     "type": "integer",
                     "format": "int64",
                     "minimum": 1,
-                    "example": 500000
+                    "example": 150000
                 },
                 "quantity": {
                     "type": "integer",

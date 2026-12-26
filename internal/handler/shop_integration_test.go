@@ -87,6 +87,16 @@ func TestShopGateway(t *testing.T) {
 	require.JSONEq(t, `{"items":[{"name":"Keyboard","quantity":2,"price":150000}]}`, snapshot)
 	require.JSONEq(t, empty, call("GET", "cart", "", viewer, 200))
 	call("PUT", "cart/items/2", `{"quantity":1}`, viewer, 200)
+	for _, invalid := range []string{
+		strings.Replace(snapshot, "150000", "1", 1),
+		strings.Replace(snapshot, "Keyboard", "Unknown", 1),
+		`{"items":[{"name":"Keyboard","quantity":1,"price":150000},{"name":"Mouse","quantity":2,"price":1}]}`,
+	} {
+		require.Contains(t, call("POST", "orders", invalid, op, 400), "INVALID_ORDER")
+	}
+	require.JSONEq(t, "[]", call("GET", "orders", "", op, 200))
+	require.JSONEq(t, snapshot, call("GET", "cart", "", op, 200))
+	require.Contains(t, call("DELETE", "orders/1", "", op, 405), "METHOD_NOT_ALLOWED")
 	value := call("POST", "orders", snapshot, op, 201)
 	require.Contains(t, value, `"total_price":300000`)
 	require.JSONEq(t, empty, call("DELETE", "cart", "", op, 200))
@@ -94,5 +104,7 @@ func TestShopGateway(t *testing.T) {
 	require.JSONEq(t, value, call("GET", "orders/1", "", op, 200))
 	require.NoError(t, catalogConn.Close())
 	call("GET", "catalog", "", op, 503)
+	require.Contains(t, call("POST", "orders", snapshot, op, 503), "SERVICE_UNAVAILABLE")
+	require.JSONEq(t, "["+value+"]", call("GET", "orders", "", op, 200))
 	require.JSONEq(t, value, call("GET", "orders/1", "", op, 200))
 }

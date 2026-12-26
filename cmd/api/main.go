@@ -11,7 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	_ "example.com/order-service/docs"
 	shop "example.com/order-service/gen/shop/v1"
 	"example.com/order-service/internal/handler"
 	"example.com/order-service/internal/repository/postgres"

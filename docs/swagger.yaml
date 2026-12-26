@@ -1,5 +1,14 @@
 basePath: /
 definitions:
+  handler.cartResponse:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/order.Item'
+        type: array
+    required:
+    - items
+    type: object
   handler.errorResponse:
     properties:
       code:
@@ -71,7 +80,7 @@ definitions:
         minLength: 1
         type: string
       price:
-        example: 500000
+        example: 150000
         format: int64
         minimum: 1
         type: integer
@@ -181,7 +190,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/order.CreateOrderInput'
+            $ref: '#/definitions/handler.cartResponse'
         "401":
           description: Unauthorized
           schema:
@@ -202,7 +211,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/order.CreateOrderInput'
+            $ref: '#/definitions/handler.cartResponse'
         "401":
           description: Unauthorized
           schema:
@@ -213,7 +222,7 @@ paths:
             $ref: '#/definitions/handler.errorResponse'
       security:
       - Bearer: []
-      summary: Получить корзину. Тело ответа можно передать в POST /api/v1/orders.
+      summary: Получить корзину. Непустую корзину можно передать в POST /api/v1/orders.
       tags:
       - cart
   /api/v1/cart/items/{id}:
@@ -242,7 +251,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/order.CreateOrderInput'
+            $ref: '#/definitions/handler.cartResponse'
         "400":
           description: Bad Request
           schema:
@@ -315,6 +324,8 @@ paths:
     post:
       consumes:
       - application/json
+      description: В режиме shop укажите название и цену из каталога. При расхождении
+        сервер отклонит весь заказ.
       parameters:
       - description: Позиции заказа
         in: body
@@ -330,7 +341,7 @@ paths:
           schema:
             $ref: '#/definitions/order.Order'
         "400":
-          description: Некорректный JSON или невалидный заказ
+          description: Некорректный JSON, позиция или сумма заказа
           schema:
             $ref: '#/definitions/handler.errorResponse'
         "401":
@@ -343,6 +354,10 @@ paths:
             $ref: '#/definitions/handler.errorResponse'
         "500":
           description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/handler.errorResponse'
+        "503":
+          description: Каталог недоступен
           schema:
             $ref: '#/definitions/handler.errorResponse'
       security:

@@ -24,6 +24,7 @@ type OrderService interface {
 }
 
 type Handler struct {
+	gateway *Gateway
 	service OrderService
 	logger  *slog.Logger
 }
@@ -38,16 +39,30 @@ func NewGateway(service OrderService, logger *slog.Logger, gateway Gateway) http
 }
 
 func newRouter(service OrderService, logger *slog.Logger, gateway *Gateway) http.Handler {
-	h := &Handler{service: service, logger: logger}
+	h := &Handler{service: service, logger: logger, gateway: gateway}
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
 	router.Use(requestLoggingMiddleware(logger))
 	router.Use(recoveryMiddleware(logger))
 
+	router.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "ROUTE_NOT_FOUND", "route not found")
+	})
+	router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+			if router.Match(chi.NewRouteContext(), method, r.URL.Path) {
+				w.Header().Add("Allow", method)
+			}
+		}
+		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+	})
+
 	router.Get("/health", h.health)
 	router.Get("/swagger/*", httpSwagger.Handler(httpSwagger.URL("/swagger/doc.json")))
 	if gateway != nil {
 		router.Post("/api/v1/auth/token", gateway.Access.token)
+	} else {
+		router.Get("/swagger/doc.json", ordersSwagger())
 	}
 	router.Group(func(api chi.Router) {
 		if gateway != nil {
@@ -87,6 +102,8 @@ func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 
 // createOrder godoc
 // @Summary Создать заказ
+// @Description В режиме shop укажите название и цену из каталога. При расхождении сервер отклонит весь заказ.
+// @Failure 503 {object} errorResponse "Каталог недоступен"
 // @Tags orders
 // @Security Bearer
 // @Failure 401 {object} errorResponse
@@ -94,7 +111,7 @@ func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 // @Produce json
 // @Param order body order.CreateOrderInput true "Позиции заказа"
 // @Success 201 {object} order.Order
-// @Failure 400 {object} errorResponse "Некорректный JSON или невалидный заказ"
+// @Failure 400 {object} errorResponse "Некорректный JSON, позиция или сумма заказа"
 // @Failure 500 {object} errorResponse "Внутренняя ошибка"
 // @Failure 403 {object} errorResponse
 // @Router /api/v1/orders [post]
@@ -102,6 +119,17 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 	var input order.CreateOrderInput
 	if !readJSON(w, r, &input) {
 		return
+	}
+
+	if h.gateway != nil && len(input.Items) > 0 {
+		if err := h.gateway.checkPrices(r.Context(), input.Items); err != nil {
+			if errors.Is(err, order.ErrInvalidOrder) {
+				writeError(w, http.StatusBadRequest, "INVALID_ORDER", "item name or price does not match catalog")
+			} else {
+				rpcFailure(w, r, err)
+			}
+			return
+		}
 	}
 
 	value, err := h.service.Create(r.Context(), input)

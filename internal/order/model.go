@@ -14,7 +14,7 @@ const (
 type Item struct {
 	Name     string `json:"name" binding:"required" minLength:"1" example:"Keyboard"`
 	Quantity int    `json:"quantity" binding:"required" minimum:"1" example:"1"`
-	Price    int64  `json:"price" binding:"required" minimum:"1" format:"int64" example:"500000"`
+	Price    int64  `json:"price" binding:"required" minimum:"1" format:"int64" example:"150000"`
 }
 
 type StatusChange struct {

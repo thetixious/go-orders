@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	_ "example.com/order-service/docs"
 	"example.com/order-service/internal/handler"
 	"example.com/order-service/internal/order"
 	"example.com/order-service/internal/repository/memory"
 	"example.com/order-service/internal/service"
+	"github.com/go-openapi/spec"
 	"github.com/stretchr/testify/require"
 )
 
@@ -101,14 +101,77 @@ func TestRequestCancellation(t *testing.T) {
 	require.JSONEq(t, `{"error":"internal server error","code":"INTERNAL_ERROR"}`, rec.Body.String())
 }
 
-func TestSwaggerContract(t *testing.T) {
+func TestRoutingErrors(t *testing.T) {
+	for _, router := range []http.Handler{
+		handler.NewRouter(nil, slog.Default()),
+		handler.NewGateway(nil, slog.Default(), handler.Gateway{}),
+	} {
+		require.JSONEq(t, `{"code":"ROUTE_NOT_FOUND","error":"route not found"}`,
+			request(t, router, "GET", "/api/v1/missing", "", 404))
+		req := httptest.NewRequest("DELETE", "/health", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, 405, rec.Code)
+		require.Equal(t, "GET", rec.Header().Get("Allow"))
+		require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+		require.JSONEq(t, `{"code":"METHOD_NOT_ALLOWED","error":"method not allowed"}`, rec.Body.String())
+	}
+}
+
+func TestOrdersModeAllowsCustomPrices(t *testing.T) {
 	router := handler.NewRouter(service.NewOrderService(memory.NewOrderRepository()), slog.Default())
-	var spec struct {
-		Paths map[string]map[string]json.RawMessage
+	body := request(t, router, "POST", base, `{"items":[{"name":"Custom","quantity":2,"price":1}]}`, 201)
+	require.Contains(t, body, `"total_price":2`)
+}
+
+func TestSwaggerContract(t *testing.T) {
+	orders := handler.NewRouter(nil, slog.Default())
+	shop := handler.NewGateway(nil, slog.Default(), handler.Gateway{})
+	read := func(router http.Handler) spec.Swagger {
+		t.Helper()
+		var doc spec.Swagger
+		require.NoError(t, json.Unmarshal([]byte(request(t, router, "GET", "/swagger/doc.json", "", 200)), &doc))
+		return doc
 	}
-	require.NoError(t, json.Unmarshal([]byte(request(t, router, "GET", "/swagger/doc.json", "", 200)), &spec))
-	for path, method := range map[string]string{"/health": "get", base: "post", base + "/{id}": "get", base + "/{id}/history": "get", base + "/{id}/status": "patch"} {
-		require.Contains(t, spec.Paths[path], method)
+	plain := read(orders)
+	require.Len(t, plain.Paths.Paths, 5)
+	require.Empty(t, plain.SecurityDefinitions)
+	require.NotNil(t, plain.Paths.Paths["/health"].Get)
+	require.NotNil(t, plain.Paths.Paths[base].Get)
+	require.NotNil(t, plain.Paths.Paths[base].Post)
+	require.NotNil(t, plain.Paths.Paths[base+"/{id}"].Get)
+	require.NotNil(t, plain.Paths.Paths[base+"/{id}/history"].Get)
+	require.NotNil(t, plain.Paths.Paths[base+"/{id}/status"].Patch)
+	for _, item := range plain.Paths.Paths {
+		for _, op := range []*spec.Operation{item.Get, item.Post, item.Patch} {
+			if op != nil {
+				require.Empty(t, op.Security)
+				for _, code := range []int{401, 403, 503} {
+					require.NotContains(t, op.Responses.StatusCodeResponses, code)
+				}
+			}
+		}
 	}
-	require.Contains(t, spec.Paths[base], "get")
+
+	full := read(shop)
+	require.Len(t, full.Paths.Paths, 9)
+	require.Contains(t, full.SecurityDefinitions, "Bearer")
+	require.NotNil(t, full.Paths.Paths["/api/v1/auth/token"].Post)
+	require.NotNil(t, full.Paths.Paths["/api/v1/catalog"].Get)
+	create := full.Paths.Paths[base].Post
+	require.NotEmpty(t, create.Security)
+	for _, code := range []int{401, 403, 503} {
+		require.Contains(t, create.Responses.StatusCodeResponses, code)
+	}
+	cart := full.Paths.Paths["/api/v1/cart"]
+	for _, op := range []*spec.Operation{cart.Get, cart.Delete, full.Paths.Paths["/api/v1/cart/items/{id}"].Put} {
+		require.NotNil(t, op)
+		require.Equal(t, "#/definitions/handler.cartResponse", op.Responses.StatusCodeResponses[200].Schema.Ref.String())
+	}
+	snapshot := full.Definitions["handler.cartResponse"]
+	require.Contains(t, snapshot.Required, "items")
+	require.Nil(t, snapshot.Properties["items"].MinItems)
+	for _, doc := range []spec.Swagger{plain, full} {
+		require.EqualValues(t, 1, *doc.Definitions["order.CreateOrderInput"].Properties["items"].MinItems)
+	}
 }
